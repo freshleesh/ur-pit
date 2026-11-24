@@ -410,12 +410,26 @@ impl Board {
         let a = self.manifest.actions.iter().find(|a| a.id == id).ok_or_else(|| format!("unknown action {id}"))?;
         let g = self.action_sink.lock().unwrap();
         let f = g.as_ref().ok_or("actions need the ROS node (this board has no publisher)")?;
+        let dt = std::time::Duration::from_secs_f64(1.0 / a.publish.hz.max(0.1));
+        let mut r = Ok(());
         for i in 0..a.publish.times.max(1) {
-            f(&a.publish)?;
+            r = f(&a.publish);
+            if r.is_err() {
+                break;
+            }
             if i + 1 < a.publish.times {
-                std::thread::sleep(std::time::Duration::from_secs_f64(1.0 / a.publish.hz.max(0.1)));
+                std::thread::sleep(dt);
             }
         }
+        // The stop message goes out even if sending failed half way.
+        if let Some(stop) = &a.publish.stop_msg {
+            let spec = PublishSpec { msg: stop.clone(), times: a.publish.stop_times, stop_msg: None, ..a.publish.clone() };
+            for _ in 0..spec.times.max(1) {
+                std::thread::sleep(dt);
+                let _ = f(&spec);
+            }
+        }
+        r?;
         self.event("info", format!("action: {}", a.name));
         Ok(())
     }
@@ -515,7 +529,7 @@ impl Board {
         drop(sent);
         let full = self.state(false);
         let ev = self.events.lock().unwrap();
-        json!({"m": mods, "mo": {"ok": full["motion"]["live"], "fl": full["motion"]["commands_flowing"], "br": full["motion"]["broken"]},
+        json!({"m": mods, "mo": {"ok": full["motion"]["live"], "fl": full["motion"]["commands_flowing"], "br": full["motion"]["broken"], "hold": full["motion"]["holding"]},
                "ev": ev.len(), "last": ev.last().map(|e| e["text"].clone())})
     }
 
@@ -547,6 +561,10 @@ impl Board {
             .filter(|s| !matches!(s.health, Health::Running | Health::External | Health::Degraded | Health::Starting))
             .map(|s| s.name.clone()).collect();
         let motion_ok = motion.is_some() && broken.is_empty();
+        // The command module itself is short of input: a fail-closed gate then publishes zeros, so
+        // what still flows is "stop". Only an upstream break with a healthy gate is the dangerous case.
+        let holding = motion.as_deref().and_then(|m| by.get(m))
+            .is_some_and(|s| matches!(s.health, Health::Blocked));
         let flowing = motion.as_deref().and_then(|m| by.get(m)).map_or(false, |s| {
             s.provides.iter().any(|t| Some(&t.topic) == self.manifest.motion_topic.as_ref() && t.health == TopicHealth::Live)
         });
@@ -563,7 +581,7 @@ impl Board {
             "topics": topics,
             "bridge": {"selected": sel, "bps": bridge_bps},
             "motion": {"topic": self.manifest.motion_topic, "module": motion, "live": motion_ok,
-                       "commands_flowing": flowing, "broken": broken},
+                       "commands_flowing": flowing, "broken": broken, "holding": holding},
             "events": self.events.lock().unwrap().clone(),
             "actions": self.manifest.actions,
             "links": self.manifest.links,

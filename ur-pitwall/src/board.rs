@@ -222,6 +222,7 @@ pub fn show(ui: &mut Ui, link: &mut BoardLink, rtt_ms: Option<f32>) {
     let broken = lite["mo"]["br"].as_array().and_then(|a| a.first()).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let drive_text = if !online { "board offline · stack unaffected".to_string() }
         else if ok { "Drive chain OK".to_string() }
+        else if lite["mo"]["hold"].as_bool().unwrap_or(false) { "Drive chain broken · gate holding the car stopped".to_string() }
         else if flowing { format!("Drive chain broken at {broken} · commands still flowing") }
         else { "Drive chain broken · no commands".to_string() };
     let dc = if !online { TEXT_FAINT } else if ok { GOOD } else { BAD };

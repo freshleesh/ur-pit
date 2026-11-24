@@ -298,11 +298,12 @@ function render(){
   const dp=$("#drivePill");
   setCls($("#driveDot"),"dot "+(S.motion.live?"ok":"bad"));
   const gate=S.modules.find(m=>m.id===S.motion.module), gtxt=gate&&gate.provides.find(t=>t.text)?.text;
-  const danger=!S.motion.live&&S.motion.commands_flowing;
+  const danger=!S.motion.live&&S.motion.commands_flowing&&!S.motion.holding;
   setCls(dp,"pill drive "+(S.motion.live?"on":"off")+(danger?" danger":""));
   dp.title=S.motion.live?"every module on the command path runs with all its inputs":("broken at: "+(S.motion.broken||[]).join(", "));
   setTxt($("#driveText"),S.motion.live?("Drive chain OK"+(gtxt?" · "+gtxt:""))
-    :(danger?`Drive chain broken at ${(S.motion.broken||[])[0]||"?"} · commands still flowing`:"Drive chain broken · no commands"));
+    :(danger?`Drive chain broken at ${(S.motion.broken||[])[0]||"?"} · commands still flowing`
+      :(S.motion.holding?`Drive chain broken · ${(S.motion.broken||[]).slice(-1)[0]||"gate"} holding the car stopped`:"Drive chain broken · no commands")));
   // links (other tools, e.g. the Pitwall viewer)
   const lb=$("#linkBtns"); if(lb.childElementCount!==(S.links||[]).length){lb.innerHTML="";(S.links||[]).forEach(l=>{const b=document.createElement("button");b.className="btn link";b.innerHTML=`<img src="logo.png" alt="">Open ${esc(l.name)} ↗`;b.title=l.url;b.onclick=()=>openLink(l);lb.appendChild(b)})}
   // actions

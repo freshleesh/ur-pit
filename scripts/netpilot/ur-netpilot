@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# ur-netpilot: the car finds its network by itself (no HDMI, no screen).
+#   1. At boot NetworkManager joins a known WiFi (profiles with autoconnect; higher priority first).
+#   2. No WiFi connection: after $FAST s it scans. No known WiFi in range -> it opens its own hotspot at
+#      once (profile ur-hotspot, car address 10.42.0.1, DHCP for laptops). A known WiFi in range (or a
+#      connection that just dropped) gets $WAIT s to (re)connect first.
+#   3. While the hotspot is up, every $RESCAN s it looks for a known WiFi. It switches back only if no
+#      laptop is connected to the hotspot (a running session is never cut off).
+#
+# Usage: ur-netpilot run            (the service)
+#        ur-netpilot status
+#        ur-netpilot test [SECONDS]  hotspot for SECONDS (default 180), then back to the normal WiFi
+#        ur-netpilot password         (sudo) show the hotspot password
+#        ur-netpilot router SSID [PASSWORD]   make SSID the preferred WiFi (priority 100; others 0).
+#                                     Adds the profile if needed; does not switch now (safe remotely).
+set -uo pipefail
+CONF=/etc/ur-netpilot/netpilot.conf
+FAST=10; WAIT=30; RESCAN=120; HOTSPOT=ur-hotspot
+[ -f "$CONF" ] && . "$CONF"
+log() { echo "[netpilot] $*"; logger -t ur-netpilot "$*" 2>/dev/null || true; }
+wifi_dev() { nmcli -t -f DEVICE,TYPE device | awk -F: '$2=="wifi"{print $1; exit}'; }
+active_wifi() { nmcli -t -f NAME,TYPE,DEVICE connection show --active | awk -F: -v d="$1" '$3==d{print $1; exit}'; }
+hotspot_up() { [ "$(active_wifi "$1")" = "$HOTSPOT" ]; }
+clients() { ip neigh show dev "$1" 2>/dev/null | grep -cE "REACHABLE|STALE|DELAY|PROBE"; }
+known_visible() {   # prints "uuid name" of the highest-priority known WiFi in range
+  local dev=$1 ssids
+  nmcli device wifi rescan ifname "$dev" >/dev/null 2>&1; sleep 4
+  ssids=$(nmcli -t -f SSID device wifi list ifname "$dev" | sort -u)
+  nmcli -t -f UUID,TYPE,AUTOCONNECT,NAME connection show | awk -F: '$2=="802-11-wireless" && $3=="yes"{print $1}' | while read -r u; do
+    s=$(nmcli -g 802-11-wireless.ssid connection show uuid "$u" 2>/dev/null)
+    [ "$(nmcli -g 802-11-wireless.mode connection show uuid "$u" 2>/dev/null)" = ap ] && continue
+    [ -n "$s" ] && grep -qxF "$s" <<<"$ssids" && echo "$(nmcli -g connection.autoconnect-priority connection show uuid "$u") $u $s"
+  done | sort -rn | head -1 | cut -d' ' -f2-
+}
+start_hotspot() { log "$2: opening hotspot $(nmcli -g 802-11-wireless.ssid connection show $HOTSPOT) on $1 (car = 10.42.0.1)"; nmcli connection up "$HOTSPOT" ifname "$1" >/dev/null 2>&1 || log "hotspot failed"; }
+
+case "${1:-run}" in
+  status)
+    dev=$(wifi_dev); echo "wifi device: $dev"; echo "active: $(active_wifi "$dev")"
+    hotspot_up "$dev" && echo "hotspot: up, clients: $(clients "$dev")" || echo "hotspot: down"
+    echo "hostname: $(hostname).local"; ip -4 -o addr show | awk '{print "  "$2" "$4}' ;;
+  router)
+    ssid=${2:?usage: ur-netpilot router SSID [PASSWORD]}; pw=${3:-}
+    wifi_uuids() { nmcli -t -f UUID,TYPE connection show | awk -F: '$2=="802-11-wireless"{print $1}'; }
+    u=$(wifi_uuids | while read -r x; do
+          [ "$(nmcli -g 802-11-wireless.ssid connection show uuid "$x")" = "$ssid" ] && [ "$(nmcli -g 802-11-wireless.mode connection show uuid "$x")" != ap ] && { echo "$x"; break; }; done)
+    if [ -z "$u" ]; then
+      dev=$(wifi_dev)
+      if [ -n "$pw" ]; then nmcli connection add type wifi ifname "$dev" con-name "$ssid" ssid "$ssid" wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$pw" >/dev/null
+      else nmcli connection add type wifi ifname "$dev" con-name "$ssid" ssid "$ssid" >/dev/null; fi || { log "could not add $ssid"; exit 1; }
+      u=$(nmcli -t -f UUID,NAME connection show | awk -F: -v n="$ssid" '$2==n{print $1}' | tail -1)
+    elif [ -n "$pw" ]; then
+      nmcli connection modify uuid "$u" wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$pw"
+    fi
+    wifi_uuids | while read -r x; do
+      [ "$(nmcli -g 802-11-wireless.mode connection show uuid "$x")" = ap ] && continue
+      want=$([ "$x" = "$u" ] && echo 100 || echo 0)
+      # Only touch profiles whose priority differs (nmcli warns about duplicate names on every modify).
+      [ "$(nmcli -g connection.autoconnect-priority connection show uuid "$x" 2>/dev/null)" = "$want" ] && continue
+      nmcli connection modify uuid "$x" connection.autoconnect-priority "$want" 2>/dev/null; done
+    nmcli connection modify uuid "$u" connection.autoconnect yes 2>/dev/null
+    log "preferred WiFi: '$ssid' (priority 100). Takes effect at the next (re)connect." ;;
+  password)
+    [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+    echo "hotspot '$(nmcli -g 802-11-wireless.ssid connection show "$HOTSPOT")': $(cat /etc/ur-netpilot/hotspot.psk)" ;;
+  test)
+    secs=${2:-180}; dev=$(wifi_dev); prev=$(active_wifi "$dev")
+    log "test: hotspot for $secs s, then back to '${prev:-autoconnect}'"
+    # The way back is scheduled first, so it runs even if this shell loses the network.
+    systemd-run --quiet --unit ur-netpilot-test-back --on-active="$secs" /bin/sh -c "nmcli connection down $HOTSPOT; ${prev:+nmcli connection up '$prev' || }nmcli device connect $dev" \
+      || { log "could not schedule the way back: test refused"; exit 1; }
+    nmcli connection up "$HOTSPOT" ifname "$dev" >/dev/null && log "hotspot up for $secs s" ;;
+  run)
+    dev=$(wifi_dev); [ -n "$dev" ] || { log "no WiFi device"; exit 1; }
+    log "watching $dev (scan after $FAST s, wait up to $WAIT s for a known WiFi, rescan $RESCAN s)"
+    since=$(date +%s); checked=0
+    while true; do
+      a=$(active_wifi "$dev"); now=$(date +%s)
+      if [ "$a" = "$HOTSPOT" ]; then
+        if [ $((now - since)) -ge "$RESCAN" ]; then
+          since=$now
+          if [ "$(clients "$dev")" -eq 0 ]; then
+            k=$(known_visible "$dev")
+            if [ -n "$k" ]; then log "known WiFi '${k#* }' in range and no laptop on the hotspot: switching"; nmcli connection up uuid "${k%% *}" >/dev/null 2>&1 || nmcli connection up "$HOTSPOT" ifname "$dev" >/dev/null 2>&1; fi
+          fi
+        fi
+      elif [ -n "$a" ]; then
+        since=$now; checked=0                        # on a WiFi: nothing to do
+      elif [ $((now - since)) -ge "$WAIT" ]; then
+        start_hotspot "$dev" "no WiFi for $WAIT s"; since=$(date +%s); checked=0
+      elif [ "$checked" = 0 ] && [ $((now - since)) -ge "$FAST" ]; then
+        checked=1
+        if [ -z "$(known_visible "$dev")" ]; then
+          start_hotspot "$dev" "no known WiFi in range"; since=$(date +%s); checked=0
+        else
+          log "a known WiFi is in range: giving it up to $WAIT s"
+        fi
+      fi
+      sleep 5
+    done ;;
+  *) sed -n '2,13p' "$0"; exit 2 ;;
+esac

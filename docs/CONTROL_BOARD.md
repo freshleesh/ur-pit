@@ -129,6 +129,36 @@ The viewer has a **CONTROL BOARD** tab next to **RACE**. It connects to the boar
   unaffected* and reconnects with back-off (1-10 s). Closing the viewer, losing WiFi or killing the board changes nothing
   on the car (see "Independence" below). The RTT shown comes from the telemetry link: no extra probing traffic.
 
+## Finding a car, power-on, and the network (tested on unicorn3, 2026-11-25)
+
+**Finding a car.** The board sends a small UDP datagram every 2 s to the broadcast address of each interface
+(port 7690: car name, board and telemetry ports, sim/real). `ur-pitwall discover` lists the cars on the network;
+`ur-pitwall --connect auto` connects to the first one, `--connect unicorn3` to the one with that name. No address needed.
+
+**Power-on.** `ros/control_board.sh --boot --autostart-only pitwall` sets the car up once: Docker starts the stack
+container at every boot (`--restart unless-stopped`), its main process keeps a board running (restarted 3 s after it
+dies, adopting the modules), and only the listed modules start. The driving stack waits for a command from Pitwall.
+`--down` undoes it. Tested by restarting the container (board back in ~4 s) and by killing the board (back in ~4 s,
+modules adopted); not yet by a real reboot.
+
+**The car's network** (`scripts/netpilot/`, install once with sudo on the car). The car joins a known WiFi (the
+preferred one has priority 100: `sudo ur-netpilot router SSID [PASSWORD]`). With no known WiFi in range after 10 s it
+opens its own hotspot (named after the host, car at 10.42.0.1); a known WiFi in range gets 30 s first. While on the
+hotspot with no laptop connected, it returns to the best known WiFi every 2 min; with a laptop connected it never
+switches. `sudo ur-netpilot test 180` tries the hotspot for 3 min and comes back by itself; `sudo ur-netpilot password`.
+
+**ROS stays on the car.** All ROS 2 nodes of the car use a loopback-only DDS configuration
+([examples/cyclonedds-local.xml](examples/cyclonedds-local.xml)); the only things on the network are the Pitwall
+telemetry (TCP 7400), the board (HTTP 7600) and the beacon (UDP 7690). Checked with an active unicast probe from another
+computer: a control topic published over WiFi was seen, none of the car's topics were.
+
+**A real car.** [examples/car_on_stand.yaml](examples/car_on_stand.yaml) is unicorn3 on a stand: the car's own C++
+drivers (VESC, static TF) from its ROS 2 environment, racestack's drive gate and Pitwall bridge, and test buttons
+(wheels 0.5 m/s for 2 s, steering) that always end with a stop message (`stop_msg`). The car's ROS environment, devices
+and DDS file reach the container through `UR_DOCKER_EXTRA` (`-v ... --device /dev/ttyACM1 -e CYCLONEDDS_URI=...`).
+When the gate itself is short of input the header says *gate holding the car stopped* (it publishes zeros); *commands
+still flowing* is kept for the dangerous case, a break upstream of a gate that still passes commands.
+
 ## Bridge & link
 
 The **Bridge & link** tab lists every topic in the ROS graph with its measured rate, message size and bandwidth.

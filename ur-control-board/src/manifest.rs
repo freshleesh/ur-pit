@@ -73,6 +73,16 @@ pub struct PublishSpec {
     pub times: u32,
     #[serde(default = "ten")]
     pub hz: f64,
+    /// Sent after the last message, `stop_times` times at `hz` (e.g. a zero drive command, so a
+    /// motor test always ends stopped).
+    #[serde(default)]
+    pub stop_msg: Option<serde_json::Value>,
+    #[serde(default = "ten_u")]
+    pub stop_times: u32,
+}
+
+fn ten_u() -> u32 {
+    10
 }
 
 fn one() -> u32 {
