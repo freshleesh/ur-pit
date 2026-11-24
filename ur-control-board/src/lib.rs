@@ -1,0 +1,96 @@
+//! UR Control Board: start and stop the modules of a ROS 2 racing stack from a browser.
+//!
+//! - [`manifest`]: the rules a stack follows to appear on the board (docs/CONTROL_BOARD.md).
+//! - [`topics`]: live rate and bandwidth per topic, fed by the ROS side.
+//! - [`supervisor`]: module processes (one process group each).
+//! - [`board`]: status, dependency impact, commands, bridge planner.
+//! - [`server`]: the page and the HTTP API.
+//!
+//! ROS-free: racestack's `control_board` node (r2r) feeds [`topics::TopicTable`] and calls
+//! [`run`]. The `ur-control-board` binary runs the same board with a synthetic topic feed
+//! (`--demo`) for trying the page without ROS.
+
+pub mod board;
+pub mod manifest;
+pub mod server;
+pub mod supervisor;
+pub mod topics;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+pub struct Options {
+    pub bind: String,
+    pub token: String,
+    /// Allow start/stop. Off by default when the board listens beyond loopback without a token.
+    pub commands: Option<bool>,
+    pub bridge_file: Option<std::path::PathBuf>,
+    pub autostart: bool,
+    /// Logs and module state files. Must outlive the board (so a new board adopts running modules).
+    pub state_dir: std::path::PathBuf,
+    /// Stop every module when the board exits. Off by default: the stack does not depend on the board.
+    pub stop_on_exit: bool,
+}
+
+pub fn is_loopback(bind: &str) -> bool {
+    bind.starts_with("127.") || bind.starts_with("localhost") || bind.starts_with("[::1]")
+}
+
+/// Builds the board, serves it until SIGINT/SIGTERM (or `stop`), then stops every module the
+/// board started.
+pub fn run(manifest: manifest::Manifest, topics: Arc<topics::TopicTable>, opt: Options,
+           stop: Option<Arc<AtomicBool>>) -> Result<(), String> {
+    run_with(manifest, topics, opt, stop, None)
+}
+
+/// Like [`run`], and calls `on_ready` with the board once it exists (the demo feed uses it).
+pub fn run_with(manifest: manifest::Manifest, topics: Arc<topics::TopicTable>, opt: Options,
+                stop: Option<Arc<AtomicBool>>,
+                on_ready: Option<Box<dyn FnOnce(Arc<board::Board>, Arc<AtomicBool>) + Send>>) -> Result<(), String> {
+    let commands = opt.commands.unwrap_or(is_loopback(&opt.bind) || !opt.token.is_empty());
+    if commands && !is_loopback(&opt.bind) && opt.token.is_empty() {
+        eprintln!("[control_board] WARNING: commands enabled on {} without a token", opt.bind);
+    }
+    let board = Arc::new(board::Board::new(manifest, topics, opt.token, commands, opt.bridge_file, opt.state_dir.clone()));
+    let stop = stop.unwrap_or_else(server::install_signal_flag);
+    eprintln!("[control_board] {} on http://{} (commands {})", board.manifest.board, opt.bind,
+              if commands { "on" } else { "off (read-only)" });
+    board.event("info", format!("board up, commands {}", if commands { "on" } else { "off" }));
+    {
+        // Sparkline points once a second, with or without a page open.
+        let t = board.topics.clone();
+        let s = stop.clone();
+        std::thread::spawn(move || {
+            while !s.load(Ordering::Relaxed) {
+                t.snapshot(true);
+                std::thread::sleep(std::time::Duration::from_millis(1000));
+            }
+        });
+    }
+    if let Some(f) = on_ready {
+        f(board.clone(), stop.clone());
+    }
+    if opt.autostart {
+        board.autostart();
+    }
+    let srv = {
+        let b = board.clone();
+        let s = stop.clone();
+        let bind = opt.bind.clone();
+        std::thread::spawn(move || server::serve(b, &bind, s))
+    };
+    while !stop.load(Ordering::Relaxed) && !srv.is_finished() {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    stop.store(true, Ordering::Relaxed);
+    if opt.stop_on_exit {
+        eprintln!("[control_board] stop_on_exit: stopping the modules");
+        board.shutdown();
+    } else {
+        eprintln!("[control_board] leaving; the modules keep running (state in {})", opt.state_dir.display());
+    }
+    match srv.join() {
+        Ok(Err(e)) => Err(format!("server: {e}")),
+        _ => Ok(()),
+    }
+}

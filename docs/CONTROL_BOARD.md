@@ -1,0 +1,146 @@
+# UR Control Board
+
+The Control Board starts and stops the modules of a ROS 2 racing stack from a browser. It shows
+which sensors are alive, how fast every topic runs, and what breaks downstream before you stop
+something. It also plans the bandwidth of the topics you want to see remotely, and opens UR Pitwall.
+
+![Control Board](img/control_board.png)
+
+| Part | Where |
+|---|---|
+| Board library, page, demo binary | `ur-control-board/` (ROS-free) |
+| ROS 2 node that measures the real topics | racestack `ros/src/bin/control_board.rs` |
+| Launcher (stack container, board, `--status`, `--down`) | racestack `ros/control_board.sh` |
+| Manifests | racestack `ros/config/control_board/*.yaml` |
+| Module launch files | racestack `ros/launch/board/board_*.launch.xml` |
+| `ur-pitwall://` link handler | `scripts/install-url-handler.sh` |
+
+## Quick start
+
+```bash
+# racestack (folder unicorn-rs), after the README build steps (install.sh and slam_install.sh)
+ros/control_board.sh                      # built-in sim, SLAM localization; open http://127.0.0.1:7600
+ros/control_board.sh racestack_sim_truth  # built-in sim, ground-truth pose
+ros/control_board.sh --status             # the stack container and its modules
+ros/control_board.sh --down               # stop every module and remove the stack container
+```
+
+From a laptop, use an SSH tunnel (`ssh -L 7600:localhost:7600 <car>`), or `--bind 0.0.0.0:7600 --token <secret>`.
+Without a token, a board that listens beyond loopback is read-only.
+
+To try the page without ROS: `cargo run -p ur-control-board -- --manifest <manifest.yaml> --demo --autostart`.
+The demo feed publishes a module's topics only while the module runs and its inputs are alive, so dependencies behave as on the stack.
+
+## The rules (the manifest)
+
+A stack appears on the board through one YAML manifest. A **module** is a group of nodes that is started and stopped
+together (for example "SLAM localization" = `slam_node`, "Perception" = `detect` + `tracking` + `tracking_merger`).
+
+```yaml
+board: racestack · built-in sim · SLAM localization
+mode: sim                       # sim | real: shown on the board in large letters
+motion_topic: /vesc/ackermann_cmd   # the command that moves the car
+vars: {map: f}                  # ${map} in launch commands; override with --var map=...
+layers:                         # columns, left to right
+  - {id: sources, name: Sources}
+  - {id: state,   name: State estimation}
+  - {id: tools,   name: Tools, aside: true}   # not a column: shown apart, no arrows
+modules:
+  - id: localization
+    name: SLAM localization
+    layer: state
+    launch: [ros2, launch, unicorn_nodes, board_localization.launch.xml, "map:=${map}"]
+    autostart: true
+    grace_s: 12                 # seconds after start before missing output counts as a problem
+    requires: [/scan, /vesc/odom]
+    provides:
+      - {topic: /car_state/odom, type: nav_msgs/msg/Odometry, hz: 30}
+actions:                        # buttons that publish one message
+  - {id: engage, name: Engage autodrive, publish: {topic: /joy, type: sensor_msgs/msg/Joy, msg: {...}, times: 20, hz: 10}}
+links:                          # buttons that open another tool
+  - {name: Pitwall, url: "ur-pitwall://${host}:7400", module: pitwall, command: "ur-pitwall --connect ${host}:7400"}
+```
+
+1. **A module declares only topics.** `provides` = what it publishes and at what rate (`hz: 0` = event topic,
+   `latched: true` = published once and kept). `requires` = what it cannot work without. Every arrow, every
+   warning and the start order are computed from these two lists. Nobody draws the graph by hand.
+2. **One provider per topic.** Two modules may not provide the same topic; the board refuses such a manifest.
+   (This catches real bugs: on racestack the simulator and SLAM both published `/car_state/odom` until the
+   board's manifest forced the simulator's truth onto `/sim/truth/odom`.)
+3. **A module is a unit of start/stop.** One launch command, one process group. No module starts another.
+4. **`launch: []` means external**: a sensor driver or an Isaac simulator that runs elsewhere. The board watches
+   its topics and never starts or stops it.
+5. **`mode` is mandatory on a real car** (`mode: real`), so the page cannot be mistaken for a simulation.
+6. **The board publishes nothing on its own.** It publishes only when someone presses an action button.
+
+## What the board shows
+
+| Module state | Meaning |
+|---|---|
+| running | started, every rated output at least half its rate, every input alive |
+| starting | started less than `grace_s` ago |
+| blocked | an input is missing. The module may still publish **from stale data** |
+| degraded | inputs fine, an output slow or silent |
+| failed | exited with an error |
+| external | not started by this board, but its topics are alive |
+| stopped / offline | not running / external and silent |
+
+**Drive chain.** Every module upstream of `motion_topic` is marked `drive`. The header says **Drive chain OK** only
+when all of them run with all their inputs. A topic that is still publishing does not count: on racestack, with
+localization stopped, the controller kept publishing commands from its last pose and the drive gate passed them on.
+The header then shows **Drive chain broken · commands still flowing** in red.
+
+**Before stopping** a module, the board lists the running modules that would lose an input, and whether the drive
+chain breaks. You can stop only that module or it and everything downstream. **Before starting** a module with a
+missing input, it offers to start the providers first (in dependency order).
+
+## Independence: the stack never depends on the board
+
+| If … | then … |
+|---|---|
+| the page is closed or the network drops | nothing happens to the stack |
+| the board exits (Ctrl-C) | the modules keep running |
+| the board crashes or is killed | the modules keep running (no SIGHUP, no SIGPIPE) |
+| the board starts again | it adopts the running modules (marked `adopted`) |
+| you want the stack gone | `ros/control_board.sh --down` |
+
+How: the modules run in a long-lived container (`ur-cb-stack-<domain>`), each in its own session and process group,
+with its output in a log file (`/tmp/ur-control-board/<module>.log`) instead of a pipe. A state file per module
+(`<module>.json`: process group, start time, command) lets a new board find them. The board is a guest in the
+container (`docker exec`). Stopping a module sends SIGINT to its process group, then SIGTERM, then SIGKILL.
+
+Tested on 2026-11-24 with racestack on the built-in simulator: board killed with SIGKILL, the drive command stayed
+at 50 Hz and the pose at 80 Hz; a new board adopted all 8 modules; `--down` stopped everything.
+
+## Bridge & link
+
+The **Bridge & link** tab lists every topic in the ROS graph with its measured rate, message size and bandwidth.
+Tick the topics you want to see remotely: the board adds them up (+15 % transport overhead) and compares the total with
+the link between your browser and the board (round-trip time and a 1 MB download, measured every 30 s).
+**comfortable** = under 50 % of the link and RTT < 60 ms; **tight** = under 80 % and RTT < 150 ms; **too much** otherwise.
+The selection is kept in `bridge_file` (json) for a bridge to use.
+
+## Pitwall
+
+**Open Pitwall** starts the Pitwall bridge module (with its inputs) if it is not running, then opens
+`ur-pitwall://<host>:7400`. Register that link once per laptop with `pitwall/scripts/install-url-handler.sh`
+(Linux, no sudo). Without it, the dialog shows the command to run.
+
+## HTTP API
+
+| Route | |
+|---|---|
+| `GET /` | the page (`?poll=1`: polling instead of server-sent events; `#module=ID&tab=bridge&ask=stop` deep links) |
+| `GET /api/state`, `GET /api/stream` | full state, once or as server-sent events every 0.5 s |
+| `GET /api/impact?op=stop\|start&id=M` | what stopping M breaks / what starting M needs |
+| `POST /api/module/M/start\|stop\|restart` | `{"token", "with_deps", "cascade"}` |
+| `POST /api/action/A` | `{"token"}` |
+| `GET /api/log/M?n=200` | last lines of a module's log |
+| `POST /api/bridge` | `{"topics": [...]}` |
+| `GET /api/ping`, `GET /api/probe?kb=N` | link measurement |
+
+## Another stack
+
+Write a manifest for it. If its nodes are already started by one big launch file, split it into one launch file per
+module (racestack's `board_*.launch.xml` are an example), or set `launch: []` and use the board only to watch.
+The ROS node needs only `manifest`; it measures any topic whose message type the r2r build knows.
