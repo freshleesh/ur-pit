@@ -5,6 +5,8 @@
 //! | `GET /` | the board page |
 //! | `GET /api/state` | full state (modules, edges, topics, bridge, events) |
 //! | `GET /api/stream` | the same state as server-sent events, every 0.5 s |
+//! | `GET /api/static` | what does not change: modules, layers, edges, actions (viewers fetch it once) |
+//! | `GET /api/lite` | live values only, as events when they change (≤ 1/s), keepalive every 5 s |
 //! | `GET /api/impact?op=stop|start&id=M` | what stopping M breaks / what starting M needs |
 //! | `POST /api/module/M/start|stop|restart` | `{"token", "with_deps", "cascade"}` |
 //! | `GET /api/log/M?n=200` | last output lines of a module |
@@ -111,6 +113,31 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
                 write!(s, "data: {}\n\n", st)?;
                 s.flush()?;
                 std::thread::sleep(Duration::from_millis(500));
+            }
+            Ok(())
+        }
+        ("GET", ["api", "static"]) => json_resp(&mut s, 200, &b.static_info()),
+        ("GET", ["api", "lite"]) => {
+            // Low-bandwidth stream for viewers on a radio link: an event only when the live
+            // values change (checked once a second), and a 3-byte keepalive every 5 s.
+            write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n")?;
+            let mut last = String::new();
+            let mut quiet = 0u32;
+            while !stop.load(Ordering::Relaxed) {
+                let now = b.lite().to_string();
+                if now != last {
+                    write!(s, "data: {now}\n\n")?;
+                    last = now;
+                    quiet = 0;
+                } else {
+                    quiet += 1;
+                    if quiet >= 5 {
+                        write!(s, ":\n\n")?;
+                        quiet = 0;
+                    }
+                }
+                s.flush()?;
+                std::thread::sleep(Duration::from_millis(1000));
             }
             Ok(())
         }

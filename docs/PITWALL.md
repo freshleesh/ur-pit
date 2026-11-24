@@ -518,3 +518,10 @@ The networked-bridge runs at 0.5 agree (`ur-pitwall info` on the car-side record
 - A viewer that connects mid-session shows laps, Δ best and passes from its connection on; the car-side recording (`record`) has the full history.
 - There is no light theme yet.
 - The token is a shared secret in clear; see Commands and safety.
+
+## Control Board tab
+
+`ur-pitwall --connect HOST` also opens a **CONTROL BOARD** tab when the car runs the Control Board (`HOST:7600`):
+the stack's modules, their health and the drive chain, with start/stop. It is a separate connection to the board
+service, so the telemetry protocol above stays read-only, and the tab, the board or the link can fail without
+affecting the stack or the race view. Design and rules: [CONTROL_BOARD.md](CONTROL_BOARD.md).

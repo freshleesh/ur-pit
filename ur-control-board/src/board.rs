@@ -89,6 +89,8 @@ pub struct Board {
     t0: Instant,
     pub host: String,
     action_sink: Mutex<Option<ActionSink>>,
+    /// Last rate sent per topic on the lite stream (hysteresis).
+    lite_sent: Mutex<BTreeMap<String, f64>>,
 }
 
 /// Publishes an action's message (the ROS side installs it).
@@ -152,6 +154,7 @@ impl Board {
             t0: Instant::now(),
             host,
             action_sink: Mutex::new(None),
+            lite_sent: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -445,6 +448,69 @@ impl Board {
         let mut ids: Vec<String> = self.manifest.modules.iter().map(|m| m.id.clone()).collect();
         ids.sort_by_key(|u| std::cmp::Reverse(self.layer_index(u)));
         self.sup.stop_all(&ids);
+    }
+
+    /// What does not change while the board runs: modules, layers, edges, actions. A viewer
+    /// fetches it once per connection; `lite()` then carries only the live values.
+    pub fn static_info(&self) -> Value {
+        let motion = self.manifest.motion_module();
+        let mut drives: BTreeSet<String> = BTreeSet::new();
+        if let Some(mm) = &motion {
+            drives.insert(mm.clone());
+            drives.extend(self.manifest.upstream(mm));
+        }
+        let modules: Vec<Value> = self.manifest.modules.iter().map(|m| json!({
+            "id": m.id, "name": m.name, "layer": m.layer, "description": m.description, "nodes": m.nodes,
+            "managed": !m.launch.is_empty(), "drives_car": drives.contains(&m.id),
+            "provides": m.provides, "requires": m.requires,
+        })).collect();
+        let edges: Vec<Value> = self.manifest.edges().iter().map(|(p, c, t)| json!({"from": p, "to": c, "topic": t})).collect();
+        json!({
+            "board": self.manifest.board, "mode": self.manifest.mode, "host": self.host,
+            "motion_topic": self.manifest.motion_topic, "layers": self.manifest.layers,
+            "modules": modules, "edges": edges, "actions": self.manifest.actions, "links": self.manifest.links,
+            "commands": self.commands, "token_required": !self.token.is_empty(),
+        })
+    }
+
+    /// Live values only, small and coarse, for viewers on a radio link: per module the health,
+    /// the measured rate of each provided topic (quantized, so jitter does not cause messages)
+    /// and whether each required topic is alive. A few hundred bytes; sent only when it changes.
+    pub fn lite(&self) -> Value {
+        fn q(hz: f64) -> f64 {
+            if hz >= 20.0 { (hz / 5.0).round() * 5.0 } else if hz >= 5.0 { hz.round() } else { (hz * 10.0).round() / 10.0 }
+        }
+        let views = self.topics.snapshot(false);
+        let st = self.statuses(&views);
+        // Event and latched topics: 1 = alive, 0 = not (their "rate" means nothing).
+        // Rated topics: keep the last value sent unless it moved by more than 25 %. The board's
+        // health decisions use the exact rates; the viewer only shows them.
+        let mut sent = self.lite_sent.lock().unwrap();
+        let mut rate = |t: &TopicStatus| -> f64 {
+            if t.expected_hz <= 0.0 {
+                return f64::from(u8::from(alive(t.health)));
+            }
+            let v = q(t.hz);
+            let e = sent.entry(t.topic.clone()).or_insert(v);
+            if (v - *e).abs() > 0.25 * e.max(1.0) || (v == 0.0) != (*e == 0.0) {
+                *e = v;
+            }
+            *e
+        };
+        let mods: Vec<Value> = st.iter().map(|m| {
+            let mut o = json!({"id": m.id, "h": m.health,
+                "pr": m.provides.iter().map(|t| rate(t)).collect::<Vec<_>>(),
+                "rq": m.requires.iter().map(|t| u8::from(alive(t.health))).collect::<Vec<_>>()});
+            if let Some(p) = &m.pending { o["p"] = json!(p); }
+            if m.proc.adopted { o["ad"] = json!(1); }
+            if let Some(t) = m.provides.iter().find_map(|t| t.text.clone()) { o["tx"] = json!(t); }
+            o
+        }).collect();
+        drop(sent);
+        let full = self.state(false);
+        let ev = self.events.lock().unwrap();
+        json!({"m": mods, "mo": {"ok": full["motion"]["live"], "fl": full["motion"]["commands_flowing"], "br": full["motion"]["broken"]},
+               "ev": ev.len(), "last": ev.last().map(|e| e["text"].clone())})
     }
 
     /// Full state for the UI.

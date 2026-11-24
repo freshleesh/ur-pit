@@ -112,6 +112,23 @@ container (`docker exec`). Stopping a module sends SIGINT to its process group, 
 Tested on 2026-11-24 with racestack on the built-in simulator: board killed with SIGKILL, the drive command stayed
 at 50 Hz and the pose at 80 Hz; a new board adopted all 8 modules; `--down` stopped everything.
 
+## In UR Pitwall (the laptop app)
+
+The viewer has a **CONTROL BOARD** tab next to **RACE**. It connects to the board on the same host as the telemetry
+(`HOST:7600`; `--board HOST[:PORT]`, `--board-token T`, `--board-view` to open on it, `--no-board` to turn it off).
+
+![Control Board in UR Pitwall](img/pitwall_control_board.png)
+
+- **Separate link.** The tab is its own TCP connection to the board. The telemetry stream (`pitwall_bridge`, :7400)
+  stays read-only and is not slowed by it. Start/stop and actions go only over this link, with the board's token.
+- **Small.** The board's structure (`/api/static`, ~7 kB) is read once per connection. After that only live values
+  arrive (`/api/lite`): an event when a module's health, a topic's rate (quantized, ±25 % hysteresis) or an input
+  changes, checked once a second, and a 3-byte keepalive every 5 s. Measured on the demo: 7.7 kB per minute
+  (~0.13 kB/s), against ~40 kB per update for the web page's full state. The topic table and logs stay in the web page.
+- **Dies quietly.** 8 s without data means the board or the link is gone: the tab shows *board offline · stack
+  unaffected* and reconnects with back-off (1-10 s). Closing the viewer, losing WiFi or killing the board changes nothing
+  on the car (see "Independence" below). The RTT shown comes from the telemetry link: no extra probing traffic.
+
 ## Bridge & link
 
 The **Bridge & link** tab lists every topic in the ROS graph with its measured rate, message size and bandwidth.

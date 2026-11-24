@@ -22,6 +22,10 @@ pub struct Options {
     pub shot: Option<(f64, String, bool)>,
     /// Test hook: `(pose, delay s)` pre-fills the pose tool and confirms it 3 s later.
     pub pose_demo: Option<([f32; 3], f64)>,
+    /// Control Board on the car: `(host:port, token)` (docs/CONTROL_BOARD.md).
+    pub board: Option<(String, String)>,
+    /// Open on the Control Board tab.
+    pub board_view: bool,
 }
 
 /// `--perf`: frame intervals and per-section CPU times, logged every 10 s.
@@ -131,6 +135,10 @@ struct Agg {
 }
 
 pub struct App {
+    /// Control Board connection (a separate, optional link; see board.rs).
+    board: Option<crate::board::BoardLink>,
+    /// Showing the Control Board instead of the race.
+    board_view: bool,
     pub store: Store,
     pub source: Source,
     tau: f64,
@@ -235,7 +243,11 @@ impl App {
         let mut map = MapView::default();
         map.follow = o.follow;
         map.zoom = if o.follow { 45.0 } else { 20.0 };
+        let board = o.board.clone().map(|(a, t)| crate::board::BoardLink::spawn(a, t));
+        let board_view = o.board_view && board.is_some();
         Self {
+            board,
+            board_view,
             store,
             source,
             tau: o.tau,
@@ -267,6 +279,11 @@ impl App {
                 .is_ok_and(|v| v == "1")
                 .then(|| (0, 0.0, 0.0, Instant::now())),
         }
+    }
+
+    /// Round trip of the telemetry link [ms] (reused by the Control Board tab: no extra probing).
+    fn link_rtt_ms(&self) -> Option<f32> {
+        self.link.shown.as_ref().and_then(|s| s.rtt).map(|v| v as f32)
     }
 
     fn live(&self) -> bool {
@@ -610,6 +627,18 @@ impl App {
                     .font(body(12.0))
                     .color(TEXT_FAINT),
             );
+            if let Some(b) = &self.board {
+                ui.add_space(SP_L);
+                let (col, txt) = b.summary();
+                for (on, label) in [(false, "RACE".to_string()), (true, format!("CONTROL BOARD · {txt}"))] {
+                    let active = self.board_view == on;
+                    let c = if on && !active { col } else if active { TEXT } else { TEXT_MUTED };
+                    let r = theme::pill(ui, &label, if active { ACCENT_BRIGHT } else { c }, semi(12.0));
+                    if r.clicked() {
+                        self.board_view = on;
+                    }
+                }
+            }
 
             // Right side first so the centre gets what is left.
             let right_w = 560.0f32.min(ui.available_width() * 0.5);
@@ -1671,6 +1700,16 @@ impl eframe::App for App {
             .show(ui, |ui| self.header(ui));
         if let Some(p) = self.perf.as_mut() {
             p.lap(2);
+        }
+        if self.board_view {
+            let rtt = self.link_rtt_ms();
+            if let Some(b) = self.board.as_mut() {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.fill(BG))
+                    .show(ui, |ui| crate::board::show(ui, b, rtt));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+                return;
+            }
         }
         if !self.live() {
             egui::Panel::top("transport")
