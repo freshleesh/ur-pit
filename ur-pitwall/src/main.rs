@@ -15,6 +15,7 @@
 
 mod app;
 mod board;
+mod discover;
 mod cards;
 mod map;
 mod plots;
@@ -28,7 +29,8 @@ use store::Store;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: ur-pitwall --connect HOST[:PORT] [--token T] [--record F.urtel] [--follow]\n\
+        "usage: ur-pitwall --connect HOST[:PORT]|auto|CAR [--token T] [--record F.urtel] [--follow]\n\
+         \x20      ur-pitwall discover [SECONDS]      (cars on the network, from their Control Board beacon)\n\
          \x20        [--board HOST[:PORT]] [--board-token T] [--board-view] [--no-board]   (Control Board tab; default HOST:7600)\n\
          \x20      ur-pitwall [--replay] FILE... [--seek S] [--play] [--speed X] [--focus N] [--follow]\n\
          \x20      ur-pitwall record --connect HOST[:PORT] --out F.urtel [--token T] [--seconds N] [--log-every S]\n\
@@ -398,6 +400,17 @@ fn main() -> Result<(), String> {
     if args[0] == "pose" {
         return pose(&args[1..]);
     }
+    if args[0] == "discover" {
+        let secs: f64 = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(5.0);
+        let cars = discover::listen(secs, None)?;
+        if cars.is_empty() {
+            println!("no car heard in {secs} s");
+        }
+        for c in cars {
+            println!("{:<12} {:<16} board :{}  telemetry :{}  {}", c.name, c.ip, c.board, c.pitwall, c.mode);
+        }
+        return Ok(());
+    }
     if args[0] == "info" {
         return info(&args[1..]);
     }
@@ -471,6 +484,15 @@ fn main() -> Result<(), String> {
             "-h" | "--help" => usage(),
             f if !f.starts_with("--") => files.push(f.to_string()),
             _ => usage(),
+        }
+    }
+    // --connect auto / --connect <car name>: find the car by its broadcast.
+    if let Some(t) = connect.clone() {
+        if let Some(c) = discover::resolve(&t)? {
+            connect = Some(format!("{}:{}", c.ip, c.pitwall));
+            if board_addr.is_none() {
+                board_addr = Some(format!("{}:{}", c.ip, c.board));
+            }
         }
     }
     // Control Board: same host as the telemetry on :7600 unless told otherwise (--no-board: off).

@@ -91,7 +91,7 @@ fn main() {
         state_dir = state_dir.join("demo");
         stop_on_exit = true;
     }
-    let opt = Options { bind, token, commands: None, bridge_file: bridge, autostart, state_dir, stop_on_exit };
+    let opt = Options { bind, token, commands: None, bridge_file: bridge, autostart, state_dir, stop_on_exit, autostart_only: None, beacon: None, car_name: None };
     if let Err(e) = ur_control_board::run_with(m, topics, opt, None, on_ready) {
         eprintln!("{e}");
         std::process::exit(1);

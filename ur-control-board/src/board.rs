@@ -430,8 +430,14 @@ impl Board {
     }
 
     pub fn autostart(self: &Arc<Self>) {
-        let mut ids: Vec<String> = self.manifest.modules.iter()
+        let ids: Vec<String> = self.manifest.modules.iter()
             .filter(|m| m.autostart && !m.launch.is_empty()).map(|m| m.id.clone()).collect();
+        self.autostart_ids(ids);
+    }
+
+    /// Starts these modules (and nothing else), in layer order; running ones are left alone.
+    pub fn autostart_ids(self: &Arc<Self>, ids: Vec<String>) {
+        let mut ids: Vec<String> = ids.into_iter().filter(|i| self.manifest.module(i).is_some_and(|m| !m.launch.is_empty())).collect();
         ids.sort_by_key(|u| self.layer_index(u));
         let me = self.clone();
         std::thread::spawn(move || {

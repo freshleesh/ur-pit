@@ -10,6 +10,7 @@
 //! [`run`]. The `ur-control-board` binary runs the same board with a synthetic topic feed
 //! (`--demo`) for trying the page without ROS.
 
+pub mod beacon;
 pub mod board;
 pub mod manifest;
 pub mod server;
@@ -30,6 +31,12 @@ pub struct Options {
     pub state_dir: std::path::PathBuf,
     /// Stop every module when the board exits. Off by default: the stack does not depend on the board.
     pub stop_on_exit: bool,
+    /// Start only these modules at board start (overrides the manifest's `autostart` flags).
+    pub autostart_only: Option<Vec<String>>,
+    /// UDP port of the "here I am" beacon (`None`: off).
+    pub beacon: Option<u16>,
+    /// Name the beacon announces (default: the host name).
+    pub car_name: Option<String>,
 }
 
 pub fn is_loopback(bind: &str) -> bool {
@@ -51,7 +58,8 @@ pub fn run_with(manifest: manifest::Manifest, topics: Arc<topics::TopicTable>, o
     if commands && !is_loopback(&opt.bind) && opt.token.is_empty() {
         eprintln!("[control_board] WARNING: commands enabled on {} without a token", opt.bind);
     }
-    let board = Arc::new(board::Board::new(manifest, topics, opt.token, commands, opt.bridge_file, opt.state_dir.clone()));
+    let token_required = !opt.token.is_empty();
+    let board = Arc::new(board::Board::new(manifest, topics, opt.token.clone(), commands, opt.bridge_file.clone(), opt.state_dir.clone()));
     let stop = stop.unwrap_or_else(server::install_signal_flag);
     eprintln!("[control_board] {} on http://{} (commands {})", board.manifest.board, opt.bind,
               if commands { "on" } else { "off (read-only)" });
@@ -70,7 +78,19 @@ pub fn run_with(manifest: manifest::Manifest, topics: Arc<topics::TopicTable>, o
     if let Some(f) = on_ready {
         f(board.clone(), stop.clone());
     }
-    if opt.autostart {
+    if let Some(port) = opt.beacon {
+        let port_of = |a: &str| a.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()).unwrap_or(7600);
+        let info = serde_json::json!({
+            "ur": 1, "car": opt.car_name.clone().unwrap_or_else(|| board.host.clone()),
+            "board": port_of(&opt.bind), "pitwall": 7400, "mode": board.manifest.mode, "name": board.manifest.board,
+            "token_required": token_required,
+        });
+        let s = stop.clone();
+        std::thread::spawn(move || beacon::run(info, port, s));
+    }
+    if let Some(ids) = &opt.autostart_only {
+        board.autostart_ids(ids.clone());
+    } else if opt.autostart {
         board.autostart();
     }
     let srv = {
