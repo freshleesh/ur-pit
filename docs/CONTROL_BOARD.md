@@ -152,10 +152,11 @@ switches. `sudo ur-netpilot test 180` tries the hotspot for 3 min and comes back
 telemetry (TCP 7400), the board (HTTP 7600) and the beacon (UDP 7690). Checked with an active unicast probe from another
 computer: a control topic published over WiFi was seen, none of the car's topics were.
 
-**A real car.** [examples/car_on_stand.yaml](examples/car_on_stand.yaml) is unicorn3 on a stand: the car's own C++
-drivers (VESC, static TF) from its ROS 2 environment, racestack's drive gate and Pitwall bridge, and test buttons
-(wheels 0.5 m/s for 2 s, steering) that always end with a stop message (`stop_msg`). The car's ROS environment, devices
-and DDS file reach the container through `UR_DOCKER_EXTRA` (`-v ... --device /dev/ttyACM1 -e CYCLONEDDS_URI=...`).
+**A real car.** racestack `cars/unicorn3/` is unicorn3's profile: everything in the car image `unicorn-car:jazzy`
+(racestack `docker/Dockerfile.car`: VESC, MicroStrain, Livox Mid-360 and its 2D `/scan`, no conda), racestack's drive
+gate and Pitwall bridge, and test buttons (wheels 0.5 m/s for 2 s, steering) that always end with a stop message
+(`stop_msg`). `cars/unicorn3/board.sh` passes the devices (`-v /dev:/dev`, USB serial allowed) and the loopback DDS file.
+Devices are opened by stable names (`/dev/VESC`, `/dev/serial/by-id/...`), never `/dev/ttyACMn`.
 When the gate itself is short of input the header says *gate holding the car stopped* (it publishes zeros); *commands
 still flowing* is kept for the dangerous case, a break upstream of a gate that still passes commands.
 

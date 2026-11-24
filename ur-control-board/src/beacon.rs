@@ -35,7 +35,11 @@ pub fn broadcast_addrs() -> Vec<(String, Ipv4Addr)> {
             if name.starts_with("docker") || name.starts_with("br-") || name.starts_with("veth") {
                 continue;
             }
+            // The broadcast address: `ifa_ifu` on Linux, `ifa_dstaddr` on macOS and the BSDs.
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             let b = ifa.ifa_ifu;
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            let b = ifa.ifa_dstaddr;
             if b.is_null() {
                 continue;
             }
