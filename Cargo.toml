@@ -1,0 +1,20 @@
+# UR Pitwall: the race-engineering viewer and its telemetry protocol.
+# Builds on its own, and is used by unicorn-racing/racestack as a submodule at pitwall/.
+[workspace]
+resolver = "2"
+members = ["ur-telemetry", "ur-pitwall"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = 1
