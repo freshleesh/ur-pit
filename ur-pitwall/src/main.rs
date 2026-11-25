@@ -63,6 +63,11 @@ fn record(args: &[String]) -> Result<(), String> {
     let (Some(addr), Some(out)) = (addr, out) else {
         usage()
     };
+    // Same as the viewer: `auto` or a car name is found by its broadcast.
+    let addr = match discover::resolve(&addr)? {
+        Some(c) => format!("{}:{}", c.ip, c.pitwall),
+        None => addr,
+    };
     let mut ages: Vec<f64> = Vec::new();
     let mut s = Source::Live(Box::new(Live::connect(&addr, &token, Some(&out))?));
     let mut store = Store::default();
