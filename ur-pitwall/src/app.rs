@@ -1042,6 +1042,7 @@ impl App {
                 live,
                 vmax,
                 filter_active,
+                series.and_then(|s| s.scan_at(t)).filter(|s| t - s.t < 1.0),
             );
             send = out.send_pose;
         }
