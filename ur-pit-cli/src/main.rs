@@ -124,6 +124,7 @@ fn watch(args: &Args) -> Result<(), String> {
                     Msg::Ack(a) => acks.push(json!({"ok": a.ok, "message": a.message})),
                     Msg::PointCloud3D(p) => extra["pointcloud3d_points"] = json!(p.x_mm.len()),
                     Msg::Scan(s) => extra["scan_beams"] = json!(s.ranges_mm.len()),
+                    Msg::Car(c) => extra[format!("car_{}", c.car)] = json!({"v": c.vx, "s": c.s, "d": c.d, "target": if c.target_speed.is_nan() { None } else { Some(c.target_speed) }}),
                     Msg::Overlay(o) => extra["overlay_items"] = json!(o.items.len()),
                     Msg::TfHealth(t) => extra["tf_links"] = json!(t.links.iter().map(|l| format!("{}->{}", l.parent, l.child)).collect::<Vec<_>>()),
                     _ => {}

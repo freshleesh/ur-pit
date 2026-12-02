@@ -80,6 +80,9 @@ struct St {
     rec_dir: Option<std::path::PathBuf>,
     /// Latest Meta / Track / Map, written first into a recording started mid-run.
     statics: BTreeMap<&'static str, Msg>,
+    /// Raceline `[x, y, v, s]` for s, d and target speed of the cars, and the last index per car.
+    line: Vec<[f32; 4]>,
+    line_idx: [usize; 2],
 }
 
 impl St {
@@ -88,7 +91,8 @@ impl St {
             Msg::Meta(_) => {
                 self.statics.insert("meta", m.clone());
             }
-            Msg::Track(_) => {
+            Msg::Track(t) => {
+                self.line = t.raceline.clone();
                 self.statics.insert("track", m.clone());
             }
             Msg::Map(_) => {
@@ -177,6 +181,8 @@ fn run() -> R<()> {
         rec: None,
         rec_dir: manifest.recordings_dir.as_ref().map(std::path::PathBuf::from),
         statics: BTreeMap::new(),
+        line: Vec::new(),
+        line_idx: [0, 0],
     }));
     st.borrow_mut().publish(Msg::Meta(Meta { source: "ros".into(), label: manifest.board.clone(), info: serde_json::json!({"mode": manifest.mode}).to_string() }));
 
@@ -514,6 +520,11 @@ fn on_odom(st: &Rc<RefCell<St>>, m: &r2r::nav_msgs::msg::Odometry, ego: bool) {
     let (vx, vy, r) = (m.twist.twist.linear.x, m.twist.twist.linear.y, m.twist.twist.angular.z);
     let (ax, ay) = if ego { s.accel.update(t, vx, vy, r) } else { (0.0, 0.0) };
     let car = if ego { s.car.clone() } else { "opp".into() };
+    let k = if ego { 0 } else { 1 };
+    let fr = frenet(&s.line, p.position.x as f32, p.position.y as f32, s.line_idx[k]);
+    if let Some(f) = fr {
+        s.line_idx[k] = f.3;
+    }
     let c = CarState {
         t,
         car,
@@ -528,9 +539,11 @@ fn on_odom(st: &Rc<RefCell<St>>, m: &r2r::nav_msgs::msg::Odometry, ego: bool) {
         steer: if ego { s.applied_steer } else { 0.0 },
         cmd_steer: if ego { s.cmd.0 } else { 0.0 },
         cmd_speed: if ego { s.cmd.1 } else { 0.0 },
-        target_speed: f32::NAN,
-        s: 0.0,
-        d: 0.0,
+        // From the raceline when there is one (target = its speed at the car's position; 0 if the
+        // raceline carries no speed).
+        target_speed: fr.map_or(f32::NAN, |f| if f.2 > 0.0 { f.2 } else { f32::NAN }),
+        s: fr.map_or(0.0, |f| f.0),
+        d: fr.map_or(0.0, |f| f.1),
     };
     if ego {
         s.ego = Some(c.clone());

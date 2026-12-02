@@ -204,6 +204,35 @@ pub fn nice_process_except(nice: i32, keep: &[&str]) {
     }
 }
 
+/// Position along a closed raceline: nearest segment to `(x, y)`, searched around the last index
+/// (`hint`) first and over the whole line when far from it. Returns `(s, d, target speed, index)`;
+/// `d` is positive to the left of the driving direction. `line` is `[x, y, v, s]` per point.
+pub fn frenet(line: &[[f32; 4]], x: f32, y: f32, hint: usize) -> Option<(f32, f32, f32, usize)> {
+    let n = line.len();
+    if n < 2 {
+        return None;
+    }
+    let seg = |i: usize| -> (f32, f32, f32) {
+        let (a, b) = (line[i], line[(i + 1) % n]);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l2 = (dx * dx + dy * dy).max(1e-9);
+        let t = (((x - a[0]) * dx + (y - a[1]) * dy) / l2).clamp(0.0, 1.0);
+        let (px, py) = (a[0] + t * dx, a[1] + t * dy);
+        ((x - px).powi(2) + (y - py).powi(2), t, dx * (y - a[1]) - dy * (x - a[0]))
+    };
+    let best = |range: &mut dyn Iterator<Item = usize>| range.map(|i| (i, seg(i))).min_by(|a, b| a.1 .0.total_cmp(&b.1 .0));
+    let local = best(&mut (0..40).map(|k| (hint + n - 10 + k) % n));
+    let (i, (d2, t, cross)) = match local {
+        Some(l) if l.1 .0 < 1.0 => l,
+        _ => best(&mut (0..n))?,
+    };
+    let (a, b) = (line[i], line[(i + 1) % n]);
+    let seg_len = (b[0] - a[0]).hypot(b[1] - a[1]);
+    let s = a[3] + t * seg_len;
+    let v = a[2] + t * (b[2] - a[2]);
+    Some((s, d2.sqrt() * cross.signum(), v, i))
+}
+
 /// Simple rate gate: true at most `hz` times per second (with 5 % slack).
 #[derive(Default)]
 pub struct RateGate {
@@ -268,6 +297,23 @@ mod tests {
         let k = r.iter().position(|&v| v > 0).unwrap();
         assert_eq!(r[k], 1300);
         assert!((amin + k as f32 * inc).abs() < inc);
+    }
+
+    #[test]
+    fn frenet_on_a_square() {
+        // 10 m square, counter-clockwise, speed 3 m/s.
+        let pts = [[0.0f32, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let mut s = 0.0;
+        let line: Vec<[f32; 4]> = pts.iter().enumerate().map(|(i, p)| {
+            if i > 0 {
+                s += 10.0;
+            }
+            [p[0], p[1], 3.0, s]
+        }).collect();
+        let (s, d, v, i) = frenet(&line, 4.0, 0.5, 0).unwrap();
+        assert!((s - 4.0).abs() < 1e-4 && (d - 0.5).abs() < 1e-4 && (v - 3.0).abs() < 1e-6 && i == 0, "{s} {d}");
+        let (s, d, _, i) = frenet(&line, 10.5, 3.0, 0).unwrap();
+        assert!((s - 13.0).abs() < 1e-4 && (d + 0.5).abs() < 1e-4 && i == 1, "outside = right: {s} {d}");
     }
 
     #[test]
