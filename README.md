@@ -6,9 +6,9 @@
   </picture>
 </p>
 
-<h1 align="center">UR Pitwall</h1>
+<h1 align="center">ur-pit</h1>
 
-<p align="center"><b>The race-engineering viewer of UNICORN Racing: live telemetry from the car, and replay</b></p>
+<p align="center"><b>UR Pitwall (formerly pitwall) — the race-engineering viewer, control board, and telemetry protocol of UNICORN Racing</b></p>
 
 <p align="center">
   <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-2ED47A?style=flat-square">
@@ -18,7 +18,7 @@
   <img alt="ROS: not needed" src="https://img.shields.io/badge/ROS-not%20needed-2ED47A?style=flat-square">
 </p>
 
-<p align="center"><sub><a href="https://github.com/unicorn-racing/racestack">racestack</a> · <b>pitwall</b> · <a href="https://github.com/unicorn-racing/lidar2d-slam">lidar2d-slam</a> · <a href="https://github.com/unicorn-racing/sim">sim</a> · <a href="https://github.com/unicorn-racing/sim-assets">sim-assets</a> · <a href="https://github.com/unicorn-racing/sim2real">sim2real</a> · <a href="https://github.com/unicorn-racing/docs">docs</a></sub></p>
+<p align="center"><sub><a href="https://github.com/unicorn-racing/racestack">racestack</a> · <b>ur-pit</b> · <a href="https://github.com/unicorn-racing/lidar2d-slam">lidar2d-slam</a> · <a href="https://github.com/unicorn-racing/sim">sim</a> · <a href="https://github.com/unicorn-racing/sim-assets">sim-assets</a> · <a href="https://github.com/unicorn-racing/sim2real">sim2real</a> · <a href="https://github.com/unicorn-racing/docs">docs</a></sub></p>
 
 <p align="center">
   <img src="docs/img/pitwall.gif" alt="UR Pitwall replaying a race" width="100%">
@@ -51,7 +51,7 @@ Set the car's start pose on the map from the laptop (token, refused while the ca
 
 <!-- ur-header:end -->
 
-UR Pitwall: the UNICORN Racing race-engineering viewer, and the telemetry protocol it speaks.
+UR-Pit (UR Pitwall, formerly `unicorn-racing/pitwall`): the UNICORN Racing race-engineering viewer, and the telemetry protocol it speaks.
 
 | Crate | What |
 |---|---|
@@ -65,7 +65,7 @@ cargo build --release -p ur-pitwall
 
 Design, protocol and usage: [`docs/PITWALL.md`](docs/PITWALL.md). Fonts and brand images are in `assets/`.
 
-Used by `unicorn-racing/racestack` as a git submodule at `pitwall/`: the car-side bridge and the
+Used by `unicorn-racing/racestack` as a git submodule at `pitwall/` (`unicorn-racing/ur-pit`): the car-side bridge and the
 bench tools depend on `ur-telemetry` by path.
 
 ## License
