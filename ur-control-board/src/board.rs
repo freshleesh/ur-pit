@@ -473,6 +473,10 @@ impl Board {
             if v.is_some_and(|v| v.abs() > 0.05) {
                 return Err(format!("{} needs the car stopped (moving at {:.2} m/s)", a.name, v.unwrap_or(0.0)));
             }
+            // On a real car an unknown speed (no fresh odometry) is not "stopped".
+            if v.is_none() && manifest.mode.as_deref() == Some("real") {
+                return Err(format!("{} needs the car stopped, and its speed is unknown (no odometry: bridge.topics.ego_odom)", a.name));
+            }
         }
         let f = self.sink().ok_or("actions need the ROS node (this board has no publisher)")?;
         let dt = std::time::Duration::from_secs_f64(1.0 / a.publish.hz.max(0.1));
