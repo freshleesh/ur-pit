@@ -29,6 +29,8 @@ export interface TelemetryCallbacks {
 export class TelemetryClient {
   private ws: WebSocket | null = null;
   private closedByUser = false;
+  // The last Hello from the car refused this viewer (token, viewer limit).
+  private refused = false;
   private reconnectTimer: number | null = null;
   private pingTimer: number | null = null;
   private creditFlushTimer: number | null = null;
@@ -155,6 +157,9 @@ export class TelemetryClient {
             }
           }, 50);
         }
+        if (msg.tag === 'Hello') {
+          this.refused = !msg.data.accepted;
+        }
         if (msg.tag === 'Pong') {
           const rtt = Math.max(0, (performance.now() / 1000 - msg.data.client_t) * 1000);
           this.cb.onRtt(rtt);
@@ -180,7 +185,8 @@ export class TelemetryClient {
       }
       if (!this.closedByUser) {
         this.cb.onStatus('disconnected', 'reconnecting');
-        this.reconnectTimer = window.setTimeout(() => this.openSocket(), 1500);
+        // Refused (token, too many viewers): retry slowly instead of hammering the car.
+        this.reconnectTimer = window.setTimeout(() => this.openSocket(), this.refused ? 10000 : 1500);
       } else {
         this.cb.onStatus('disconnected');
       }

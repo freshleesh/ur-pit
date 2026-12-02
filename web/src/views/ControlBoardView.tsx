@@ -222,7 +222,11 @@ export function ControlBoardView({ board, staticInfo, lite, token, onRefreshStat
         <span style={{ fontWeight: 800, color: 'var(--brand)', letterSpacing: 0.7 }}>ACTIONS</span>
         {staticInfo.actions
           .filter((a) => !a.bypass_confirm)
-          .map((act) => (
+          .map((act) =>
+            (act.deadman_ms ?? 0) > 0 ? (
+              <HoldButton key={act.id} name={act.name} title={act.description} deadmanMs={act.deadman_ms ?? 0}
+                send={(hold) => board.runAction(act.id, token, hold)} onError={(e) => onToast(`Action refused: ${e}`)} />
+            ) : (
             <button
               key={act.id}
               className="btn"
@@ -476,3 +480,34 @@ export function ControlBoardView({ board, staticInfo, lite, token, onRefreshStat
     </div>
   );
 }
+
+/** A deadman action: runs only while pressed. Sends {hold: true} at half the deadman period while
+ * the pointer (or key) is down and {hold: false} on release; the car stops it by itself if the
+ * heartbeats stop (tab closed, WiFi lost). */
+function HoldButton(props: { name: string; title?: string; deadmanMs: number; send: (hold: boolean) => Promise<unknown>; onError: (e: string) => void }) {
+  const timer = useRef<number | null>(null);
+  const [held, setHeld] = useState(false);
+  const stop = () => {
+    if (timer.current === null) return;
+    window.clearInterval(timer.current);
+    timer.current = null;
+    setHeld(false);
+    props.send(false).catch((e) => props.onError(String((e as Error).message ?? e)));
+  };
+  const start = () => {
+    if (timer.current !== null) return;
+    setHeld(true);
+    const beat = () => props.send(true).catch((e) => { props.onError(String((e as Error).message ?? e)); stop(); });
+    void beat();
+    timer.current = window.setInterval(beat, Math.max(50, props.deadmanMs / 2));
+  };
+  useEffect(() => stop, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <button className={held ? 'btn primary' : 'btn'} title={`${props.title ?? ''} (hold to run)`}
+      onPointerDown={start} onPointerUp={stop} onPointerLeave={stop} onPointerCancel={stop}
+      onKeyDown={(e) => { if (e.key === ' ' || e.key === 'Enter') start(); }} onKeyUp={stop}>
+      {props.name} · hold
+    </button>
+  );
+}
+

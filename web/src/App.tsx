@@ -124,6 +124,10 @@ export function App() {
       },
       onMessage: (msg: Msg, rawBytes: number) => {
         rxBytesAccumRef.current += rawBytes;
+        // The car refuses a viewer without the token or beyond its viewer limit: say why.
+        if (msg.tag === 'Hello' && !msg.data.accepted) {
+          showToast(`Telemetry refused by the car: ${msg.data.reason || 'no reason given'}`);
+        }
         if (msg.tag === 'Stats') setLinkStats(msg.data);
         if (msg.tag === 'Ack' && (!msg.data.ok || msg.data.id > 0)) {
           showToast(`${msg.data.ok ? 'OK' : 'Refused'}: ${msg.data.message}`);
