@@ -2,7 +2,8 @@
 # Builds on its own, and is used by unicorn-racing/racestack as a submodule at pitwall/.
 [workspace]
 resolver = "2"
-members = ["ur-telemetry", "ur-pitwall", "ur-control-board"]
+members = ["ur-telemetry", "ur-pitwall", "ur-control-board", "ur-pit-cli"]
+exclude = ["ros"]
 
 [workspace.package]
 version = "0.1.0"

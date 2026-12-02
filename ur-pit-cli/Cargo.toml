@@ -1,0 +1,15 @@
+[package]
+name = "ur-pit-cli"
+description = "ur-pit headless CLI for people and AI agents: watch, record, info, analyze --json"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ur-pit"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+ur-telemetry = { path = "../ur-telemetry" }

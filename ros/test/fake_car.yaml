@@ -1,0 +1,35 @@
+# Manifest for the bridge/board test with fake_car.py (standard ROS 2 topics only).
+board: fake car (ros/test)
+mode: sim
+motion_topic: /drive
+events_topic: /ur_pit/events
+recordings_dir: /tmp/ur-pit-test/runs
+layers:
+  - {id: sources, name: Sources}
+  - {id: control, name: Control}
+modules:
+  - id: car
+    name: Fake car
+    layer: sources
+    launch: []
+    provides:
+      - {topic: /odom, type: nav_msgs/msg/Odometry, hz: 50}
+      - {topic: /scan, type: sensor_msgs/msg/LaserScan, hz: 40}
+      - {topic: /livox/lidar, type: sensor_msgs/msg/PointCloud2, hz: 10}
+      - {topic: /drive, type: ackermann_msgs/msg/AckermannDriveStamped, hz: 50}
+      - {topic: /stack/state, type: std_msgs/msg/String, hz: 10}
+bridge:
+  ws_port: 7455
+  topics:
+    ego_odom: /odom
+    cmd_high: /drive
+    cmd_applied: /drive
+    map: /map
+    scan: /scan
+    pointcloud3d: /livox/lidar
+    state_text: /stack/state
+    metrics_json: /ur_pit/metrics
+    events_text: /ur_pit/events
+    overlay_paths: [/local_path]
+    overlay_markers: [/obstacles_markers]
+    tf_frames: [map, odom, base_link, laser]
