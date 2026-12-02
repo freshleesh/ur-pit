@@ -142,6 +142,11 @@ impl Supervisor {
         s
     }
 
+    /// Folder of the logs and state files (also used for the board's own files).
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     fn log_path(&self, id: &str) -> PathBuf {
         self.dir.join(format!("{id}.log"))
     }

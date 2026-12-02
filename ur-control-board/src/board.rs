@@ -92,6 +92,25 @@ pub struct Board {
     action_sink: Mutex<Option<ActionSink>>,
     /// Last rate sent per topic on the lite stream (hysteresis).
     lite_sent: Mutex<BTreeMap<String, f64>>,
+    /// Telemetry channel configuration for the bridge (DESIGN_V2 §4 `bridge.channels`).
+    channels: Mutex<Value>,
+    /// Topics the ROS side currently subscribes to (it reports them).
+    subscribed: Mutex<BTreeSet<String>>,
+    /// Temporary measurements of non-manifest topics: topic -> until when.
+    probes: Mutex<BTreeMap<String, Instant>>,
+    param_sink: Mutex<Option<Arc<dyn ParamSink>>>,
+    /// First value read per tunable parameter (shown as the default, used by "reset").
+    param_defaults: Mutex<BTreeMap<String, Value>>,
+}
+
+/// Reads and writes ROS 2 parameters (the ROS side installs it; the demo board has none).
+pub trait ParamSink: Send + Sync {
+    fn get(&self, node: &str, param: &str) -> Result<Value, String>;
+    fn set(&self, node: &str, param: &str, value: &Value) -> Result<(), String>;
+    /// Current forward speed of the car [m/s], for the "only when stopped" interlock.
+    fn speed(&self) -> Option<f64> {
+        None
+    }
 }
 
 /// Publishes an action's message (the ROS side installs it).
@@ -156,6 +175,11 @@ impl Board {
             host,
             action_sink: Mutex::new(None),
             lite_sent: Mutex::new(BTreeMap::new()),
+            channels: Mutex::new(Value::Null),
+            subscribed: Mutex::new(BTreeSet::new()),
+            probes: Mutex::new(BTreeMap::new()),
+            param_sink: Mutex::new(None),
+            param_defaults: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -791,5 +815,218 @@ impl Board {
             "watch_mode": manifest.watch_mode,
             "bridge_channels": manifest.bridge.as_ref().map(|b| b["channels"].clone()),
         })
+    }
+
+    // ---------------- maps, recordings, topics, channels, params (DESIGN_V2 §6.1) ----------------
+
+    /// Maps under `maps_dir`: one folder per map, with its racelines and OT sector files.
+    pub fn maps(&self) -> Value {
+        let manifest = self.manifest();
+        let dir = manifest.maps_dir.clone().unwrap_or_default();
+        let mut maps = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            let mut dirs: Vec<_> = rd.flatten().filter(|e| e.path().is_dir()).collect();
+            dirs.sort_by_key(|e| e.file_name());
+            for e in dirs {
+                let name = e.file_name().to_string_lossy().to_string();
+                let mut racelines = Vec::new();
+                let mut ot = Vec::new();
+                if let Ok(files) = std::fs::read_dir(e.path()) {
+                    let mut fs: Vec<String> = files.flatten().map(|f| f.file_name().to_string_lossy().to_string()).collect();
+                    fs.sort();
+                    for f in fs {
+                        let l = f.to_lowercase();
+                        if l.contains("ot_sector") && (l.ends_with(".yaml") || l.ends_with(".yml")) {
+                            ot.push(format!("{name}/{f}"));
+                        } else if (l.contains("waypoint") || l.contains("raceline")) && (l.ends_with(".json") || l.ends_with(".csv")) {
+                            racelines.push(format!("{name}/{f}"));
+                        }
+                    }
+                }
+                maps.push(json!({"name": name, "racelines": racelines, "ot_sectors": ot}));
+            }
+        }
+        json!({"maps_dir": dir, "maps": maps, "vars": manifest.vars})
+    }
+
+    /// Folder of the car-side recordings.
+    pub fn recordings_dir(&self) -> Option<std::path::PathBuf> {
+        self.manifest().recordings_dir.as_ref().map(std::path::PathBuf::from)
+    }
+
+    pub fn recordings(&self) -> Value {
+        let mut out = Vec::new();
+        if let Some(d) = self.recordings_dir() {
+            if let Ok(rd) = std::fs::read_dir(d) {
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if !name.ends_with(".urtel") {
+                        continue;
+                    }
+                    let md = e.metadata().ok();
+                    let mtime = md.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+                    out.push(json!({"name": name, "size_bytes": md.map(|m| m.len()).unwrap_or(0), "mtime_s": mtime}));
+                }
+            }
+        }
+        out.sort_by(|a, b| b["mtime_s"].as_f64().partial_cmp(&a["mtime_s"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
+        json!({"recordings": out})
+    }
+
+    /// The ROS side reports the topics it subscribes to (so the UI can show what costs CPU).
+    pub fn set_subscribed(&self, topics: impl IntoIterator<Item = String>) {
+        *self.subscribed.lock().unwrap() = topics.into_iter().collect();
+    }
+
+    /// Topics the ROS side should measure now: the watched manifest topics (all topics in
+    /// watch mode `all`) plus running probes. The ROS side subscribes / unsubscribes to match.
+    pub fn wanted_topics(&self) -> (bool, Vec<(String, String, bool)>) {
+        let manifest = self.manifest();
+        let mut w: Vec<(String, String, bool)> = manifest.watched().iter().map(|t| (t.topic.clone(), t.ty.clone(), t.latched)).collect();
+        let now = Instant::now();
+        let mut pr = self.probes.lock().unwrap();
+        pr.retain(|_, until| *until > now);
+        let views = self.topics.snapshot(false);
+        for t in pr.keys() {
+            if !w.iter().any(|x| &x.0 == t) {
+                let ty = views.iter().find(|v| &v.name == t).map(|v| v.ty.clone()).unwrap_or_default();
+                w.push((t.clone(), ty, false));
+            }
+        }
+        (manifest.watch_mode == crate::manifest::WatchMode::All, w)
+    }
+
+    pub fn topics_info(&self) -> Value {
+        let manifest = self.manifest();
+        let declared: BTreeSet<String> = manifest.modules.iter().flat_map(|m| m.provides.iter().map(|p| p.topic.clone())).collect();
+        let sub = self.subscribed.lock().unwrap().clone();
+        let topics: Vec<Value> = self.topics.snapshot(false).into_iter().map(|v| json!({
+            "name": v.name, "type": v.ty, "in_manifest": declared.contains(&v.name),
+            "subscribed": sub.contains(&v.name), "hz": v.hz, "bps": v.bps, "msg_bytes": v.msg_bytes, "age_s": v.age_s,
+        })).collect();
+        json!({"watch_mode": manifest.watch_mode, "topics": topics})
+    }
+
+    /// Measures a topic for `duration_s` (1-10 s): asks the ROS side to subscribe, waits, and
+    /// returns what it saw. The subscription ends by itself.
+    pub fn probe(&self, topic: &str, duration_s: f64) -> Value {
+        let d = duration_s.clamp(1.0, 10.0);
+        self.probes.lock().unwrap().insert(topic.to_string(), Instant::now() + std::time::Duration::from_secs_f64(d + 1.0));
+        std::thread::sleep(std::time::Duration::from_secs_f64(d));
+        let entry = self.topics_info()["topics"].as_array().and_then(|a| a.iter().find(|t| t["name"] == topic).cloned());
+        json!({"ok": true, "entry": entry})
+    }
+
+    pub fn channels(&self) -> Value {
+        let c = self.channels.lock().unwrap().clone();
+        if c.is_null() {
+            self.manifest().bridge.as_ref().map(|b| b["channels"].clone()).unwrap_or(Value::Null)
+        } else {
+            c
+        }
+    }
+
+    /// Stores the channel choice and writes it to `<state_dir>/bridge_channels.json`, which the
+    /// bridge reads (it unsubscribes the ROS topics of channels that are off).
+    pub fn set_channels(&self, ch: Value) -> Result<(), String> {
+        if !ch.is_object() {
+            return Err("channels must be an object".into());
+        }
+        let path = self.sup.dir().join("bridge_channels.json");
+        std::fs::write(&path, serde_json::to_string_pretty(&ch).unwrap_or_default()).map_err(|e| format!("{}: {e}", path.display()))?;
+        *self.channels.lock().unwrap() = ch.clone();
+        self.audit("channels", ch);
+        Ok(())
+    }
+
+    pub fn set_param_sink(&self, s: Arc<dyn ParamSink>) {
+        *self.param_sink.lock().unwrap() = Some(s);
+    }
+
+    /// Tunable parameters with their current value and default (first value read).
+    pub fn params(&self) -> Value {
+        let manifest = self.manifest();
+        let sink = self.param_sink.lock().unwrap().clone();
+        let mut defaults = self.param_defaults.lock().unwrap();
+        let list: Vec<Value> = manifest.tunable_params.iter().map(|p| {
+            let mut v = serde_json::to_value(p).unwrap_or(json!({}));
+            let cur = sink.as_ref().map(|s| s.get(&p.node, &p.param));
+            match cur {
+                Some(Ok(x)) => {
+                    defaults.entry(p.id.clone()).or_insert_with(|| x.clone());
+                    v["value"] = x;
+                }
+                Some(Err(e)) => {
+                    v["value"] = Value::Null;
+                    v["error"] = json!(e);
+                }
+                None => {
+                    v["value"] = Value::Null;
+                    v["error"] = json!("parameters need the ROS node");
+                }
+            }
+            v["default"] = defaults.get(&p.id).cloned().unwrap_or(Value::Null);
+            v
+        }).collect();
+        json!({"params": list})
+    }
+
+    /// Validates bounds and the motion interlock, then sets each parameter. All or nothing is
+    /// not possible over ROS; the reply lists what was set.
+    pub fn set_params(&self, updates: &[(String, Value)]) -> Result<Value, String> {
+        if !self.commands {
+            return Err("commands are disabled on this board (read-only)".into());
+        }
+        let manifest = self.manifest();
+        let sink = self.param_sink.lock().unwrap().clone().ok_or("parameters need the ROS node")?;
+        let moving = sink.speed().is_some_and(|v| v.abs() > 0.05);
+        let mut checked = Vec::new();
+        for (id, val) in updates {
+            let p = manifest.tunable_params.iter().find(|p| &p.id == id).ok_or_else(|| format!("unknown parameter {id}"))?;
+            if moving && !p.allow_while_moving {
+                return Err(format!("{id} can only change while the car is stopped"));
+            }
+            let val = match p.ty.as_str() {
+                "bool" => json!(val.as_bool().ok_or_else(|| format!("{id}: expected true/false"))?),
+                "int" => json!(val.as_f64().ok_or_else(|| format!("{id}: expected a number"))?.round() as i64),
+                _ => json!(val.as_f64().ok_or_else(|| format!("{id}: expected a number"))?),
+            };
+            if let Some(x) = val.as_f64() {
+                if p.min.is_some_and(|m| x < m) || p.max.is_some_and(|m| x > m) {
+                    return Err(format!("{id} = {x} is outside [{}, {}]", p.min.map_or("-inf".into(), |m| m.to_string()), p.max.map_or("inf".into(), |m| m.to_string())));
+                }
+            }
+            checked.push((p.clone(), val));
+        }
+        let mut done = Vec::new();
+        for (p, val) in checked {
+            {
+                let mut d = self.param_defaults.lock().unwrap();
+                if !d.contains_key(&p.id) {
+                    if let Ok(old) = sink.get(&p.node, &p.param) {
+                        d.insert(p.id.clone(), old);
+                    }
+                }
+            }
+            sink.set(&p.node, &p.param, &val).map_err(|e| format!("{}: {e}", p.id))?;
+            done.push(json!({"id": p.id, "value": val}));
+        }
+        self.audit("param", json!({"set": done}));
+        Ok(json!({"ok": true, "params": self.params()["params"]}))
+    }
+
+    /// Writes the current parameter values to `<state_dir>/params_preset.yaml`.
+    pub fn save_params(&self) -> Result<Value, String> {
+        let p = self.params();
+        let mut out = String::from("# ur-pit tunable parameters (POST /api/params/save)\n");
+        for x in p["params"].as_array().cloned().unwrap_or_default() {
+            if !x["value"].is_null() {
+                out.push_str(&format!("{}: {}  # {}.{}\n", x["id"].as_str().unwrap_or(""), x["value"], x["node"].as_str().unwrap_or(""), x["param"].as_str().unwrap_or("")));
+            }
+        }
+        let path = self.sup.dir().join("params_preset.yaml");
+        std::fs::write(&path, out).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.audit("params_save", json!({"path": path}));
+        Ok(json!({"ok": true, "path": path}))
     }
 }

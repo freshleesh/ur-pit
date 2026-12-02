@@ -61,6 +61,10 @@ pub struct Manifest {
     /// Variable overrides applied on top of `vars` from the file (command line, POST /api/vars).
     #[serde(skip)]
     pub var_overrides: BTreeMap<String, String>,
+    /// Demo mode: every managed module runs this command instead of its launch line, also after
+    /// a rebuild (slot swap, vars), so a demo can never start the real stack.
+    #[serde(skip)]
+    pub placeholder: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,6 +309,16 @@ impl Manifest {
     }
 
     /// The same manifest with other variables or slot choices (current choices kept otherwise).
+    /// Makes every managed module run `argv` instead (demo), now and after every rebuild.
+    pub fn set_placeholder(&mut self, argv: Vec<String>) {
+        for m in &mut self.modules {
+            if !m.launch.is_empty() {
+                m.launch = argv.clone();
+            }
+        }
+        self.placeholder = Some(argv);
+    }
+
     pub fn rebuild(&self, vars: Option<&BTreeMap<String, String>>, slot: Option<(&str, &str)>) -> Result<Self, String> {
         let mut overrides = self.var_overrides.clone();
         if let Some(v) = vars {
@@ -317,7 +331,11 @@ impl Manifest {
             }
             active.insert(s.into(), v.into());
         }
-        Self::build(&self.source, &overrides, &active)
+        let mut m = Self::build(&self.source, &overrides, &active)?;
+        if let Some(p) = &self.placeholder {
+            m.set_placeholder(p.clone());
+        }
+        Ok(m)
     }
 
     /// Topics the board should measure under the watch mode (DESIGN_V2 §1.2): declared provides,
