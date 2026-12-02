@@ -7,6 +7,13 @@
 //!   restarted board find and adopt the modules that are still running.
 //! - Stopping a module: SIGINT to its process group, then SIGTERM, then SIGKILL if it still runs.
 //!   The board stops modules only when asked; leaving the board leaves the stack as it is.
+//! - Adoption checks the process start time (`/proc/<pgid>/stat`, field 22) saved at start, so a
+//!   recycled process id is never mistaken for a module.
+//! - Logs are capped: above `LOG_MAX` bytes a log is copied to `<id>.log.1` and truncated (the
+//!   module writes with O_APPEND, so it simply continues at the new end). No pipe to the board.
+//! - Modules run at the board's niceness at creation: they are spawned by a dedicated thread that
+//!   is never reniced, so the board may lower the priority of its own HTTP/watch threads without
+//!   the driving stack inheriting it (an unprivileged process cannot raise it back).
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -20,6 +27,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SIGINT_WAIT: Duration = Duration::from_secs(6);
 const SIGTERM_WAIT: Duration = Duration::from_secs(3);
+/// Log size that triggers a rotation (the module log then uses at most ~2 x this on disk).
+pub const LOG_MAX: u64 = 10 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,7 +56,34 @@ struct StateFile {
     pgid: i32,
     started_unix: f64,
     argv: Vec<String>,
+    /// Start time of the group leader in clock ticks since boot (`/proc/<pid>/stat` field 22).
+    /// Absent in state files written by older boards.
+    #[serde(default)]
+    start_ticks: Option<u64>,
 }
+
+/// Field 22 of `/proc/<pid>/stat` (start time in clock ticks since boot).
+pub fn proc_start_ticks(pid: i32) -> Option<u64> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name (field 2) is in parentheses and may contain spaces: count after the last ')'.
+    let rest = &s[s.rfind(')')? + 1..];
+    rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// Lowers (or sets) the niceness of the calling thread only. The board calls this on its HTTP and
+/// watch threads; modules are spawned from the supervisor's own thread and are not affected.
+pub fn nice_current_thread(nice: i32) -> std::io::Result<()> {
+    // SAFETY: plain syscalls; on Linux PRIO_PROCESS with a thread id applies to that thread.
+    unsafe {
+        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+        if libc::setpriority(libc::PRIO_PROCESS, tid, nice) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+type SpawnReq = (Command, std::sync::mpsc::Sender<std::io::Result<Child>>);
 
 struct Proc {
     /// Present when this board started it (lets us reap it and read its exit code).
@@ -69,6 +105,8 @@ impl Proc {
 pub struct Supervisor {
     dir: PathBuf,
     procs: Mutex<BTreeMap<String, Proc>>,
+    /// The thread that forks modules (keeps the board's niceness at creation).
+    spawner: Mutex<std::sync::mpsc::Sender<SpawnReq>>,
 }
 
 fn now_unix() -> f64 {
@@ -90,7 +128,16 @@ impl Supervisor {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         let dir = dir.into();
         let _ = std::fs::create_dir_all(&dir);
-        let s = Self { dir, procs: Mutex::new(BTreeMap::new()) };
+        let (tx, rx) = std::sync::mpsc::channel::<SpawnReq>();
+        std::thread::Builder::new()
+            .name("ur-cb-spawner".into())
+            .spawn(move || {
+                for (mut cmd, reply) in rx {
+                    let _ = reply.send(cmd.spawn());
+                }
+            })
+            .expect("spawner thread");
+        let s = Self { dir, procs: Mutex::new(BTreeMap::new()), spawner: Mutex::new(tx) };
         s.adopt();
         s
     }
@@ -120,7 +167,12 @@ impl Supervisor {
             let Some(id) = p.file_stem().and_then(|x| x.to_str()).map(String::from) else { continue };
             let Ok(text) = std::fs::read_to_string(&p) else { continue };
             let Ok(st) = serde_json::from_str::<StateFile>(&text) else { continue };
-            if group_alive(st.pgid) {
+            // A recycled pid: the leader's start time differs from the one saved at start.
+            let same = match st.start_ticks {
+                Some(t) => proc_start_ticks(st.pgid) == Some(t),
+                None => true,
+            };
+            if same && group_alive(st.pgid) {
                 let mut pr = Proc::new();
                 pr.pgid = Some(st.pgid);
                 pr.started_unix = Some(st.started_unix);
@@ -161,9 +213,19 @@ impl Supervisor {
         }
         drop(g);
         self.note(id, &format!("[board] started: {}", argv.join(" ")));
-        let child = cmd.spawn().map_err(|e| format!("{id}: cannot start {}: {e}", argv[0]))?;
+        let (rtx, rrx) = std::sync::mpsc::channel();
+        self.spawner.lock().unwrap().send((cmd, rtx)).map_err(|_| format!("{id}: spawner thread gone"))?;
+        let child = rrx
+            .recv()
+            .map_err(|_| format!("{id}: spawner thread gone"))?
+            .map_err(|e| format!("{id}: cannot start {}: {e}", argv[0]))?;
         let pid = child.id();
-        let st = StateFile { pgid: pid as i32, started_unix: now_unix(), argv: argv.to_vec() };
+        let st = StateFile {
+            pgid: pid as i32,
+            started_unix: now_unix(),
+            argv: argv.to_vec(),
+            start_ticks: proc_start_ticks(pid as i32),
+        };
         let _ = std::fs::write(self.state_path(id), serde_json::to_string(&st).unwrap_or_default());
         let mut g = self.procs.lock().unwrap();
         let p = g.entry(id.to_string()).or_insert_with(Proc::new);
@@ -255,8 +317,27 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Notices modules that exited on their own.
+    /// Copies a log above `max` bytes to `<id>.log.1` and truncates it.
+    fn rotate_log(&self, id: &str, max: u64) {
+        let p = self.log_path(id);
+        if std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0) <= max {
+            return;
+        }
+        let old = self.dir.join(format!("{id}.log.1"));
+        if std::fs::copy(&p, &old).is_ok() {
+            if let Ok(f) = OpenOptions::new().write(true).open(&p) {
+                let _ = f.set_len(0);
+            }
+            self.note(id, &format!("[board] log rotated (previous part in {id}.log.1)"));
+        }
+    }
+
+    /// Notices modules that exited on their own, and keeps the logs below `LOG_MAX`.
     pub fn poll(&self) {
+        let all: Vec<String> = self.procs.lock().unwrap().keys().cloned().collect();
+        for id in &all {
+            self.rotate_log(id, LOG_MAX);
+        }
         let ids: Vec<String> = {
             let g = self.procs.lock().unwrap();
             g.iter().filter(|(_, p)| p.state == ProcState::Running).map(|(k, _)| k.clone()).collect()
@@ -365,6 +446,53 @@ mod tests {
         }
         assert!(!group_alive(pid as i32), "process group still alive");
         assert!(s.start("x", &[]).is_err());
+    }
+
+    #[test]
+    fn stale_state_file_with_another_start_time_is_not_adopted() {
+        let dir = tmpdir("d");
+        let _ = std::fs::create_dir_all(&dir);
+        // Our own test process is alive: a state file naming it with a wrong start time is stale.
+        let me = std::process::id() as i32;
+        let st = StateFile { pgid: me, started_unix: 0.0, argv: vec![], start_ticks: Some(proc_start_ticks(me).unwrap() + 1) };
+        std::fs::write(dir.join("ghost.json"), serde_json::to_string(&st).unwrap()).unwrap();
+        let s = Supervisor::new(&dir);
+        assert_eq!(s.view("ghost").state, ProcState::Stopped);
+        assert!(!dir.join("ghost.json").exists(), "stale state file kept");
+    }
+
+    #[test]
+    fn log_is_rotated_and_the_module_keeps_writing() {
+        let s = Supervisor::new(tmpdir("e"));
+        s.start("w", &["sh".into(), "-c".into(), "i=0; while [ $i -lt 400 ]; do echo line$i; i=$((i+1)); sleep 0.002; done; sleep 30".into()]).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        s.rotate_log("w", 100);
+        std::thread::sleep(Duration::from_millis(1500));
+        let rotated = std::fs::read_to_string(s.dir.join("w.log.1")).unwrap();
+        assert!(rotated.contains("line0"));
+        let cur = std::fs::read_to_string(s.dir.join("w.log")).unwrap();
+        assert!(cur.contains("line399"), "module stopped writing after rotation");
+        assert!(!cur.contains("line0\n"), "log not truncated");
+        assert!(!cur.starts_with('\0'), "truncation left a hole: file not opened with O_APPEND");
+        s.stop("w").unwrap();
+    }
+
+    #[test]
+    fn modules_do_not_inherit_a_reniced_thread() {
+        let s = std::sync::Arc::new(Supervisor::new(tmpdir("f")));
+        let s2 = s.clone();
+        let pid = std::thread::spawn(move || {
+            nice_current_thread(12).unwrap();
+            s2.start("n", &["sh".into(), "-c".into(), "sleep 30".into()]).unwrap()
+        })
+        .join()
+        .unwrap();
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let nice: i32 = stat[stat.rfind(')').unwrap() + 1..].split_whitespace().nth(16).unwrap().parse().unwrap();
+        // SAFETY: plain syscall reading this thread's niceness.
+        let mine = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+        assert_eq!(nice, mine, "module inherited the reniced thread's priority");
+        s.stop("n").unwrap();
     }
 
     #[test]
