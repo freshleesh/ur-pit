@@ -267,6 +267,11 @@ fn run() -> R<()> {
                     let st2 = st.clone();
                     subscribe::<r2r::std_msgs::msg::String, _>(&mut node, &sp, tp, best_effort(), a.clone(), move |m| {
                         let mut s = st2.borrow_mut();
+                        // State text changes rarely but may be published at the planner's rate: 10 Hz is plenty.
+                        let hz = s.ch.core.max_hz.min(10.0);
+                        if !s.gate.allow("stack", hz) {
+                            return;
+                        }
                         let car = s.car.clone();
                         s.publish(Msg::Stack(StackState { t: now(), car, state: m.data, ..Default::default() }));
                     })?;
@@ -276,11 +281,18 @@ fn run() -> R<()> {
                     let st2 = st.clone();
                     // Events are rare and must arrive: reliable, a few deep.
                     subscribe::<r2r::std_msgs::msg::String, _>(&mut node, &sp, tp, QosProfile::default().keep_last(20), a.clone(), move |m| {
-                        let (kind, text) = match serde_json::from_str::<serde_json::Value>(&m.data) {
-                            Ok(v) if v.is_object() => (v["kind"].as_str().unwrap_or("note").to_string(), m.data.clone()),
-                            _ => ("note".to_string(), m.data.clone()),
+                        // {"kind", "text", "value"} (the racestack adapter, ur_pit_log.event) or plain text.
+                        let (kind, text, value) = match serde_json::from_str::<serde_json::Value>(&m.data) {
+                            Ok(v) if v.is_object() => (
+                                v["kind"].as_str().unwrap_or("note").to_string(),
+                                v["text"].as_str().map(String::from).unwrap_or_else(|| m.data.clone()),
+                                v["value"].as_f64(),
+                            ),
+                            _ => ("note".to_string(), m.data.clone(), None),
                         };
-                        st2.borrow_mut().event(&kind, text);
+                        let mut s = st2.borrow_mut();
+                        let car = s.car.clone();
+                        s.publish(Msg::Event(Event { t: now(), car, kind, text, value }));
                     })?;
                     n_subs += 1;
                 }

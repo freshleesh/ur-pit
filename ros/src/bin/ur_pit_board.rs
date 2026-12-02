@@ -380,6 +380,7 @@ fn run() -> R<()> {
                 }
             }
             b.set_subscribed(subs.keys().cloned());
+            b.set_unmeasurable(failed.iter().cloned());
         }
         if srv.is_finished() {
             break;

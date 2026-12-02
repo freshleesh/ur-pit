@@ -2,15 +2,24 @@
 # Builds the standard ROS 2 nodes (ur_pit_bridge, ur_pit_board) inside a ROS 2 Jazzy + Rust image.
 #   ros/build.sh                 → ros/target/release/{ur_pit_bridge,ur_pit_board}
 #   UR_PIT_ROS_IMAGE=my-image ros/build.sh
+#   UR_PIT_SOURCE=/stack/msgs/install/setup.bash UR_PIT_EXTRA_MSGS="ur_msgs;vesc_msgs" UR_PIT_MOUNT=/abs/stack ros/build.sh
+#       also build the bindings of a stack's own message packages, so ur_pit_board can measure
+#       those topics too (without them they show as "unmeasured", which does not block modules).
+#       UR_PIT_MOUNT is a docker volume spec (HOST:CONTAINER[:ro]) for the stack the source file is in.
 # The image needs ROS 2 Jazzy, Rust and the standard message packages (ros/Dockerfile builds one).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 IMG=${UR_PIT_ROS_IMAGE:-ur-pit-ros:jazzy}
 docker image inspect "$IMG" >/dev/null 2>&1 || docker build -t "$IMG" ros/
-docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/work/ros/.cargo-home \
-  -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}" -v "$PWD:/work" -w /work/ros "$IMG" bash -c '
+EXTRA_MOUNT=(); [ -n "${UR_PIT_MOUNT:-}" ] && EXTRA_MOUNT=(-v "$UR_PIT_MOUNT")
+# A different message set needs a separate target folder (r2r bindings are generated at build time).
+TGT=target; [ -n "${UR_PIT_EXTRA_MSGS:-}" ] && TGT="target-$(echo "$UR_PIT_EXTRA_MSGS" | tr ';' '-')"
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/urpit/ros/.cargo-home -e CARGO_TARGET_DIR="/urpit/ros/$TGT" \
+  -e UR_PIT_SOURCE="${UR_PIT_SOURCE:-}" -e UR_PIT_EXTRA_MSGS="${UR_PIT_EXTRA_MSGS:-}" "${EXTRA_MOUNT[@]}" \
+  -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}" -v "$PWD:/urpit" -w /urpit/ros "$IMG" bash -c '
   source /opt/ros/jazzy/setup.bash
+  [ -n "$UR_PIT_SOURCE" ] && source "$UR_PIT_SOURCE"
   # Generate bindings only for the standard packages the nodes use (much faster than all).
-  export IDL_PACKAGE_FILTER="std_msgs;builtin_interfaces;sensor_msgs;nav_msgs;geometry_msgs;ackermann_msgs;visualization_msgs;tf2_msgs;rcl_interfaces;std_srvs;unique_identifier_msgs;action_msgs"
+  export IDL_PACKAGE_FILTER="std_msgs;builtin_interfaces;sensor_msgs;nav_msgs;geometry_msgs;ackermann_msgs;visualization_msgs;tf2_msgs;rcl_interfaces;std_srvs;unique_identifier_msgs;action_msgs${UR_PIT_EXTRA_MSGS:+;$UR_PIT_EXTRA_MSGS}"
   cargo build --release --bins'
-ls -la ros/target/release/ur_pit_bridge ros/target/release/ur_pit_board
+ls -la "ros/$TGT/release/ur_pit_bridge" "ros/$TGT/release/ur_pit_board"

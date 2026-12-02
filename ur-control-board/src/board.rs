@@ -99,6 +99,8 @@ pub struct Board {
     channels: Mutex<Value>,
     /// Topics the ROS side currently subscribes to (it reports them).
     subscribed: Mutex<BTreeSet<String>>,
+    /// Topics the ROS side cannot measure (a message type it was not built with).
+    unmeasurable: Mutex<BTreeSet<String>>,
     /// Temporary measurements of non-manifest topics: topic -> until when.
     probes: Mutex<BTreeMap<String, Instant>>,
     param_sink: Mutex<Option<Arc<dyn ParamSink>>>,
@@ -185,6 +187,7 @@ impl Board {
             lite_sent: Mutex::new(BTreeMap::new()),
             channels: Mutex::new(Value::Null),
             subscribed: Mutex::new(BTreeSet::new()),
+            unmeasurable: Mutex::new(BTreeSet::new()),
             probes: Mutex::new(BTreeMap::new()),
             param_sink: Mutex::new(None),
             param_defaults: Mutex::new(BTreeMap::new()),
@@ -240,6 +243,7 @@ impl Board {
             drives.extend(manifest.upstream(mm));
         }
         let pending = self.pending.lock().unwrap().clone();
+        let unmeasurable = self.unmeasurable.lock().unwrap().clone();
         manifest.modules.iter().map(|m| {
             let ts = |topic: &str, spec: Option<&TopicSpec>| {
                 let v = tv.get(topic).copied();
@@ -249,7 +253,7 @@ impl Board {
                     expected_hz: spec.map_or(0.0, |s| s.hz),
                     hz: v.map_or(0.0, |v| v.hz),
                     bps: v.map_or(0.0, |v| v.bps),
-                    health: topic_health(spec, v),
+                    health: if unmeasurable.contains(topic) && v.map_or(true, |v| v.total == 0) { TopicHealth::Ok } else { topic_health(spec, v) },
                     provider: prov.get(topic).cloned(),
                     history: v.map(|v| v.history.clone()).unwrap_or_default(),
                     text: v.and_then(|v| v.text.clone()),
@@ -946,6 +950,12 @@ impl Board {
         }
         out.sort_by(|a, b| b["mtime_s"].as_f64().partial_cmp(&a["mtime_s"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
         json!({"recordings": out})
+    }
+
+    /// The ROS side reports topics whose message type it cannot measure; their health is then
+    /// "unknown" (counted as fine) instead of "never seen", so they do not block modules.
+    pub fn set_unmeasurable(&self, topics: impl IntoIterator<Item = String>) {
+        *self.unmeasurable.lock().unwrap() = topics.into_iter().collect();
     }
 
     /// The ROS side reports the topics it subscribes to (so the UI can show what costs CPU).
