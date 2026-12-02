@@ -1,4 +1,55 @@
-# pitwall
+<!-- ur-header:start -->
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/unicorn-racing/.github/main/profile/assets/logo-dark.png">
+    <img src="https://raw.githubusercontent.com/unicorn-racing/.github/main/profile/assets/logo-light.png" alt="UNICORN Racing" width="150">
+  </picture>
+</p>
+
+<h1 align="center">UR Pitwall</h1>
+
+<p align="center"><b>The race-engineering viewer of UNICORN Racing: live telemetry from the car, and replay</b></p>
+
+<p align="center">
+  <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-2ED47A?style=flat-square">
+  <img alt="Rust: stable" src="https://img.shields.io/badge/Rust-stable-B7410E?style=flat-square&logo=rust&logoColor=white">
+  <img alt="UI: egui · wgpu" src="https://img.shields.io/badge/UI-egui%20·%20wgpu-6E8BFF?style=flat-square">
+  <img alt="replay: .urtel" src="https://img.shields.io/badge/replay-.urtel-9FB0D6?style=flat-square">
+  <img alt="ROS: not needed" src="https://img.shields.io/badge/ROS-not%20needed-2ED47A?style=flat-square">
+</p>
+
+<p align="center"><sub><a href="https://github.com/unicorn-racing/racestack">racestack</a> · <b>pitwall</b> · <a href="https://github.com/unicorn-racing/lidar2d-slam">lidar2d-slam</a> · <a href="https://github.com/unicorn-racing/sim">sim</a> · <a href="https://github.com/unicorn-racing/sim-assets">sim-assets</a> · <a href="https://github.com/unicorn-racing/sim2real">sim2real</a> · <a href="https://github.com/unicorn-racing/docs">docs</a></sub></p>
+
+<p align="center">
+  <img src="docs/img/pitwall.gif" alt="UR Pitwall replaying a race" width="100%">
+</p>
+
+<p align="center"><sub>a race on the built-in simulator, replayed: map with trails and planner paths, timing, g-g, speed and steering traces, state machine</sub></p>
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+**📡 Live, small, read-only**<br>
+A few kB/s over WiFi from the car's bridge; latest-wins per viewer, so a slow laptop never slows the car.
+
+</td>
+<td width="33%" valign="top">
+
+**⏪ Replay**<br>
+Every session can be recorded to <code>.urtel</code> and scrubbed: laps, g-g, speed vs distance, state machine, events.
+
+</td>
+<td width="33%" valign="top">
+
+**🧭 Initial pose**<br>
+Set the car's start pose on the map from the laptop (token, refused while the car moves): RViz's 2D Pose Estimate, without ROS.
+
+</td>
+</tr>
+</table>
+
+<!-- ur-header:end -->
 
 UR Pitwall: the UNICORN Racing race-engineering viewer, and the telemetry protocol it speaks.
 
