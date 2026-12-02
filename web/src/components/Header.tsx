@@ -1,0 +1,146 @@
+import type { BoardLite, BoardStatic, LinkKind } from '../protocol/types';
+
+export type TabId = 'race' | 'board' | 'bridge' | 'tune';
+
+interface HeaderProps {
+  staticInfo: BoardStatic | null;
+  lite: BoardLite | null;
+  activeTab: TabId;
+  onTab: (tab: TabId) => void;
+  wsStatus: 'connecting' | 'connected' | 'disconnected';
+  rttMs: number | null;
+  rxBytesPerS: number;
+  linkKind: LinkKind;
+  token: string;
+  onTokenChange: (t: string) => void;
+  recordingActive: boolean;
+  onRecToggle: () => void;
+  onBookmark: () => void;
+  onEstop: () => void;
+  replayLabel: string | null;
+  onExitReplay: () => void;
+}
+
+export function Header(props: HeaderProps) {
+  const {
+    staticInfo,
+    lite,
+    activeTab,
+    onTab,
+    wsStatus,
+    rttMs,
+    rxBytesPerS,
+    linkKind,
+    token,
+    onTokenChange,
+    recordingActive,
+    onRecToggle,
+    onBookmark,
+    onEstop,
+    replayLabel,
+    onExitReplay,
+  } = props;
+
+  const mode = (staticInfo?.mode || 'sim').toLowerCase() === 'real' ? 'real' : 'sim';
+  const driveOk = lite ? lite.mo.ok : true;
+  const brokenCount = lite?.mo.br.length ?? 0;
+
+  return (
+    <header className="header">
+      <div className="brand">
+        <img src="/logo.png" alt="UNICORN" />
+        <div>
+          <span className="brand-kicker">UNICORN RACING · UR-PIT</span>
+          <div className="brand-title">{staticInfo?.board || 'Offline Replay Mode'}</div>
+        </div>
+      </div>
+
+      <span className={`mode-badge ${mode}`}>{mode.toUpperCase()}</span>
+
+      <nav className="nav-tabs" aria-label="Main sections">
+        {(
+          [
+            ['race', 'RACE'],
+            ['board', 'CONTROL BOARD'],
+            ['bridge', 'BRIDGE'],
+            ['tune', 'TUNE & MAPS'],
+          ] as [TabId, string][]
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            className={`nav-tab ${activeTab === id ? 'active' : ''}`}
+            onClick={() => onTab(id)}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+
+      {replayLabel && (
+        <div className="pill" style={{ borderColor: 'var(--warn)', color: 'var(--warn)' }}>
+          <span>REPLAY: <b>{replayLabel}</b></span>
+          <button className="btn" style={{ padding: '2px 7px', fontSize: 11 }} onClick={onExitReplay}>
+            Live
+          </button>
+        </div>
+      )}
+
+      <div className="spacer" />
+
+      <button
+        className={`pill drive-pill ${driveOk ? 'ok' : 'bad'}`}
+        onClick={() => onTab('board')}
+        title={brokenCount ? `Broken chain: ${lite?.mo.br.join(', ')}` : 'All driving modules healthy'}
+      >
+        <span className={`dot ${driveOk ? 'ok' : 'bad'}`} />
+        <span>
+          CHAIN: <b>{driveOk ? 'OK' : `FAIL (${brokenCount})`}</b>
+        </span>
+      </button>
+
+      <div className="pill mono" title="Network path, telemetry WS state, latency & throughput">
+        <span className={`dot ${wsStatus === 'connected' ? 'ok' : wsStatus === 'connecting' ? 'warn' : 'bad'}`} />
+        <span>{linkKind}</span>
+        <span>·</span>
+        <b>{rttMs !== null ? `${rttMs.toFixed(0)}ms` : '--'}</b>
+        <span>·</span>
+        <span>{(rxBytesPerS / 1024).toFixed(1)} kB/s</span>
+      </div>
+
+      <div className="pill" style={{ padding: '3px 6px', gap: 5 }}>
+        <button
+          className={`btn ${recordingActive ? 'active' : ''}`}
+          style={{ padding: '3px 8px', fontSize: 11 }}
+          onClick={onRecToggle}
+          title="Start/Stop on-car .urtel recording"
+        >
+          <span style={{ color: recordingActive ? '#ff5d6c' : undefined }}>●</span> REC
+        </button>
+        <button
+          className="btn"
+          style={{ padding: '3px 7px', fontSize: 11 }}
+          onClick={onBookmark}
+          title="Insert bookmark event in telemetry stream"
+        >
+          M
+        </button>
+      </div>
+
+      <label className="pill" style={{ padding: '2px 8px' }} title="Shared control token">
+        <span style={{ fontSize: 11 }}>KEY</span>
+        <input
+          type="password"
+          className="input mono"
+          style={{ width: 78, padding: '2px 6px', border: 'none', background: 'transparent' }}
+          value={token}
+          onChange={(e) => onTokenChange(e.target.value)}
+          placeholder="token"
+        />
+      </label>
+
+      <button className="estop-btn" onClick={onEstop} title="Immediate Emergency Stop (Zero Velocity)">
+        E-STOP
+      </button>
+    </header>
+  );
+}
