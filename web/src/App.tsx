@@ -24,6 +24,19 @@ const DEFAULT_CHANNELS: ChannelConfig = {
   map: { enabled: true },
 };
 
+function normalizeChannels(raw?: Partial<ChannelConfig> | null): ChannelConfig {
+  if (!raw) return DEFAULT_CHANNELS;
+  return {
+    core: { ...DEFAULT_CHANNELS.core, ...(raw.core || {}) },
+    scan: { ...DEFAULT_CHANNELS.scan, ...(raw.scan || {}) },
+    pointcloud3d: { ...DEFAULT_CHANNELS.pointcloud3d, ...(raw.pointcloud3d || {}) },
+    overlays: { ...DEFAULT_CHANNELS.overlays, ...(raw.overlays || {}) },
+    metrics: { ...DEFAULT_CHANNELS.metrics, ...(raw.metrics || {}) },
+    tf: { ...DEFAULT_CHANNELS.tf, ...(raw.tf || {}) },
+    map: { ...DEFAULT_CHANNELS.map, ...(raw.map || {}) },
+  };
+}
+
 function initialToken(): string {
   const q = new URLSearchParams(window.location.search).get('token');
   if (q) return q;
@@ -61,6 +74,15 @@ export function App() {
   const [tick, setTick] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  const refreshStatic = useCallback(async () => {
+    try {
+      const st = await boardRef.current.getStatic();
+      setStaticInfo(st);
+    } catch {
+      // ignore if board offline
+    }
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -117,7 +139,7 @@ export function App() {
         const st = await board.getStatic();
         if (!alive) return;
         setStaticInfo(st);
-        const initCh = st.bridge_channels ?? DEFAULT_CHANNELS;
+        const initCh = normalizeChannels(st.bridge_channels);
         setChannels(initCh);
         closeLite = board.subscribeLite(
           (nextLite) => {
@@ -229,8 +251,9 @@ export function App() {
         }}
         onEstop={async () => {
           try {
-            await boardRef.current.estop(token);
-            showToast('E-STOP sent!');
+            const res = await boardRef.current.estop(token);
+            const stoppedTxt = res.stopped && res.stopped.length > 0 ? `stopped ${res.stopped.join(', ')}` : 'ok';
+            showToast(`E-STOP: ${stoppedTxt}`);
           } catch (err) {
             showToast(`E-STOP error: ${(err as Error).message}`);
           }
@@ -286,6 +309,7 @@ export function App() {
             staticInfo={staticInfo}
             lite={lite}
             token={token}
+            onRefreshStatic={() => void refreshStatic()}
             onToast={showToast}
           />
         )}
@@ -293,6 +317,7 @@ export function App() {
         {activeTab === 'bridge' && (
           <BridgeView
             board={boardRef.current}
+            staticInfo={staticInfo}
             channels={channels}
             stats={linkStats}
             rxBytesPerS={rxBytesPerS}
@@ -306,9 +331,11 @@ export function App() {
         {activeTab === 'tune' && (
           <TuneMapsView
             board={boardRef.current}
+            staticInfo={staticInfo}
             token={token}
             carSpeed={currentSpeed}
             tfHealth={activeRun.tfHealth}
+            onRefreshStatic={() => void refreshStatic()}
             onLoadReplayRun={(r) => {
               setReplayRun(r);
               setReplayTimeRel(0);

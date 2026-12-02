@@ -13,6 +13,7 @@ interface ControlBoardViewProps {
   staticInfo: BoardStatic | null;
   lite: BoardLite | null;
   token: string;
+  onRefreshStatic: () => void;
   onToast: (msg: string) => void;
 }
 
@@ -23,7 +24,7 @@ function dotClass(h: string): string {
   return 'bad';
 }
 
-export function ControlBoardView({ board, staticInfo, lite, token, onToast }: ControlBoardViewProps) {
+export function ControlBoardView({ board, staticInfo, lite, token, onRefreshStatic, onToast }: ControlBoardViewProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [logLines, setLogLines] = useState<string[]>([]);
   const [impactModal, setImpactModal] = useState<{
@@ -98,6 +99,7 @@ export function ControlBoardView({ board, staticInfo, lite, token, onToast }: Co
   const requestSlotSwap = async (slotId: string, variantId: string) => {
     try {
       await board.selectSlot(slotId, variantId, token);
+      onRefreshStatic();
       onToast(`Slot ${slotId} switched to ${variantId}`);
     } catch (err) {
       onToast(`Slot swap failed: ${(err as Error).message}`);
@@ -169,8 +171,8 @@ export function ControlBoardView({ board, staticInfo, lite, token, onToast }: Co
                 {mods.map((m) => {
                   const lm = liteById.get(m.id);
                   const health = lm?.h || 'stopped';
-                  const slot = m.slot ? slotById.get(m.slot) : undefined;
-                  const activeVar = slot ? lite?.active_slots?.[slot.id] ?? slot.active : undefined;
+                  const slot = slotById.get(m.slot || m.id);
+                  const activeVar = slot ? (lite?.slots?.[slot.id] ?? lite?.active_slots?.[slot.id] ?? slot.active) : undefined;
 
                   return (
                     <div

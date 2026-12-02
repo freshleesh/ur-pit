@@ -308,11 +308,11 @@ export interface TunableParam {
   id: string;
   node: string;
   param: string;
-  label: string;
+  label?: string;
   type: 'float' | 'int' | 'bool' | 'string';
-  min?: number;
-  max?: number;
-  step?: number;
+  min?: number | null;
+  max?: number | null;
+  step?: number | null;
   default?: number | boolean | string;
   value?: number | boolean | string;
   allow_while_moving?: boolean;
@@ -332,10 +332,11 @@ export interface BoardStatic {
   tunable_params?: TunableParam[];
   vars?: Record<string, string>;
   ws_port?: number;
+  watch_mode?: string;
   link_kind?: LinkKind;
   commands: boolean;
   token_required: boolean;
-  bridge_channels?: ChannelConfig;
+  bridge_channels?: Partial<ChannelConfig> | null;
 }
 
 export interface LiteModule {
@@ -358,6 +359,7 @@ export interface BoardLite {
   };
   ev: number;
   last?: string | null;
+  slots?: Record<string, string>;
   active_slots?: Record<string, string>;
   vars?: Record<string, string>;
   rec?: {
@@ -373,6 +375,42 @@ export interface BoardEvent {
   t: number;
   level: string;
   text: string;
+}
+
+export interface EstopResponse {
+  ok: boolean;
+  stopped?: string[];
+  zeros_sent?: number;
+  errors?: string[];
+}
+
+export interface SlotSelectResponse {
+  ok: boolean;
+  changed?: boolean;
+  restarted?: boolean;
+}
+
+export interface VarsUpdateResponse {
+  ok: boolean;
+  vars?: Record<string, string>;
+  affected?: string[];
+  restarted?: string[];
+}
+
+export interface BoardStateTopic {
+  name: string;
+  type: string;
+  hz: number;
+  bps: number;
+  msg_bytes: number;
+  age_s: number | null;
+  selected?: boolean;
+  provider?: string | null;
+}
+
+export interface BoardStateResponse {
+  topics?: BoardStateTopic[];
+  vars?: Record<string, string>;
 }
 
 export interface ImpactResponse {
@@ -417,17 +455,4 @@ export interface RecordingEntry {
   label?: string;
 }
 
-export interface BoardSnapshot {
-  board: string;
-  mode: string;
-  uptime_s: number;
-  link_kind: LinkKind;
-  vars: Record<string, string>;
-  active_slots: Record<string, string>;
-  drive_chain: BoardLite['mo'];
-  unhealthy_modules: { id: string; health: string; pending?: string | null }[];
-  failed_logs: Record<string, string[]>;
-  bridge_channels: ChannelConfig;
-  param_diffs: { id: string; value: unknown; default: unknown }[];
-  recent_events: BoardEvent[];
-}
+export type BoardSnapshot = Record<string, unknown>;

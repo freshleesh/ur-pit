@@ -6,14 +6,18 @@ import {
 import type {
   BoardLite,
   BoardSnapshot,
+  BoardStateResponse,
   BoardStatic,
   ChannelConfig,
   ClientMsg,
+  EstopResponse,
   ImpactResponse,
   MapCatalog,
   Msg,
   RecordingEntry,
+  SlotSelectResponse,
   TopicGraphEntry,
+  VarsUpdateResponse,
 } from './types';
 
 export interface TelemetryCallbacks {
@@ -280,6 +284,14 @@ export class BoardClient {
     return { kbps, ms, bytes: buf.byteLength };
   }
 
+  getState(): Promise<BoardStateResponse> {
+    return reqJson<BoardStateResponse>(this.u('/api/state'));
+  }
+
+  getVars(): Promise<{ vars: Record<string, string> }> {
+    return reqJson<{ vars: Record<string, string> }>(this.u('/api/vars'));
+  }
+
   getSnapshot(): Promise<BoardSnapshot> {
     return reqJson<BoardSnapshot>(this.u('/api/snapshot'));
   }
@@ -306,7 +318,7 @@ export class BoardClient {
     });
   }
 
-  selectSlot(slotId: string, variant: string, token: string): Promise<{ ok: boolean }> {
+  selectSlot(slotId: string, variant: string, token: string): Promise<SlotSelectResponse> {
     return reqJson(this.u(`/api/slot/${encodeURIComponent(slotId)}/select`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -318,7 +330,7 @@ export class BoardClient {
     vars: Record<string, string>,
     token: string,
     restartAffected = true,
-  ): Promise<{ ok: boolean; vars?: Record<string, string> }> {
+  ): Promise<VarsUpdateResponse> {
     return reqJson(this.u('/api/vars'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -385,7 +397,7 @@ export class BoardClient {
     });
   }
 
-  estop(token: string): Promise<{ ok: boolean }> {
+  estop(token: string): Promise<EstopResponse> {
     return reqJson(this.u('/api/estop'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

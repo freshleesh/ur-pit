@@ -2,63 +2,76 @@ import { useEffect, useState } from 'react';
 import type { BoardClient } from '../protocol/clients';
 import { decodeUrtelBuffer } from '../protocol/codec';
 import { TelemetryRun } from '../protocol/store';
-import type { MapCatalog, RecordingEntry, TfHealth, TunableParam } from '../protocol/types';
+import type { BoardStatic, MapCatalog, RecordingEntry, TfHealth, TunableParam } from '../protocol/types';
 
 interface TuneMapsViewProps {
   board: BoardClient;
+  staticInfo: BoardStatic | null;
   token: string;
   carSpeed: number;
   tfHealth: TfHealth | null;
+  onRefreshStatic: () => void;
   onLoadReplayRun: (run: TelemetryRun) => void;
   onToast: (msg: string) => void;
 }
 
 export function TuneMapsView({
   board,
+  staticInfo,
   token,
   carSpeed,
   tfHealth,
+  onRefreshStatic,
   onLoadReplayRun,
   onToast,
 }: TuneMapsViewProps) {
   const [maps, setMaps] = useState<MapCatalog | null>(null);
-  const [vars, setVars] = useState<Record<string, string>>({});
+  const [vars, setVars] = useState<Record<string, string>>(() => staticInfo?.vars ?? {});
   const [restartAffected, setRestartAffected] = useState(true);
-  const [params, setParams] = useState<TunableParam[]>([]);
+  const [params, setParams] = useState<TunableParam[]>(() => staticInfo?.tunable_params ?? []);
   const [drafts, setDrafts] = useState<Record<string, number | boolean | string>>({});
   const [recordings, setRecordings] = useState<RecordingEntry[]>([]);
 
   const loadAll = async () => {
-    try {
-      const [mRes, pRes, rRes] = await Promise.all([
-        board.getMaps(),
-        board.getParams(),
-        board.listRecordings(),
-      ]);
-      setMaps(mRes);
-      setVars(mRes.vars);
-      setParams(pRes.params);
+    const [mRes, vRes, pRes, rRes] = await Promise.allSettled([
+      board.getMaps(),
+      board.getVars(),
+      board.getParams(),
+      board.listRecordings(),
+    ]);
+    if (mRes.status === 'fulfilled') setMaps(mRes.value);
+    const resolvedVars =
+      vRes.status === 'fulfilled'
+        ? vRes.value.vars
+        : mRes.status === 'fulfilled'
+          ? mRes.value.vars
+          : staticInfo?.vars;
+    if (resolvedVars) setVars(resolvedVars);
+
+    const resolvedParams =
+      pRes.status === 'fulfilled' ? pRes.value.params : staticInfo?.tunable_params;
+    if (resolvedParams) {
+      setParams(resolvedParams);
       const d: Record<string, number | boolean | string> = {};
-      for (const p of pRes.params) {
+      for (const p of resolvedParams) {
         if (p.value !== undefined) d[p.id] = p.value;
       }
       setDrafts(d);
-      setRecordings(rRes.recordings);
-    } catch {
-      // offline fallback
     }
+    if (rRes.status === 'fulfilled') setRecordings(rRes.value.recordings);
   };
 
   useEffect(() => {
     void loadAll();
-  }, [board]);
+  }, [board, staticInfo]);
 
   const activeMapObj = maps?.maps.find((m) => m.name === vars.map) || maps?.maps[0];
 
   const applyVars = async () => {
     try {
       await board.setVars(vars, token, restartAffected);
-      onToast(`Applied map=${vars.map} (${restartAffected ? 'restarted affected modules' : 'no restart'})`);
+      onRefreshStatic();
+      onToast(`Applied vars (${Object.entries(vars).map(([k, v]) => `${k}=${v}`).join(', ')})`);
     } catch (err) {
       onToast(`Vars update failed: ${(err as Error).message}`);
     }
@@ -196,8 +209,35 @@ export function TuneMapsView({
                 </button>
               </div>
             </div>
+          ) : Object.keys(vars).length > 0 ? (
+            <div style={{ display: 'grid', gap: 8 }}>
+              {Object.entries(vars).map(([k, v]) => (
+                <label key={k} style={{ display: 'grid', gridTemplateColumns: '110px 1fr', alignItems: 'center', gap: 8 }}>
+                  <span style={{ color: 'var(--dim)' }} className="mono">{k}</span>
+                  <input
+                    className="input mono"
+                    data-var-key={k}
+                    value={v}
+                    onChange={(e) => setVars({ ...vars, [k]: e.target.value })}
+                  />
+                </label>
+              ))}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--dim)' }}>
+                  <input
+                    type="checkbox"
+                    checked={restartAffected}
+                    onChange={(e) => setRestartAffected(e.target.checked)}
+                  />
+                  Restart affected stack modules on apply
+                </label>
+                <button className="btn primary" onClick={() => void applyVars()}>
+                  Apply Vars
+                </button>
+              </div>
+            </div>
           ) : (
-            <div style={{ color: 'var(--dim)' }}>Connect to `ur-pit-board` to select on-car maps.</div>
+            <div style={{ color: 'var(--dim)' }}>Connect to ur-pit-board to edit runtime vars and maps.</div>
           )}
         </div>
 
@@ -276,7 +316,7 @@ export function TuneMapsView({
                 return (
                   <tr key={p.id}>
                     <td>
-                      <div style={{ fontWeight: 700 }}>{p.label}</div>
+                      <div style={{ fontWeight: 700 }}>{p.label || p.id}</div>
                       <div className="mono" style={{ fontSize: 10.5, color: 'var(--dim)' }}>
                         {p.node}.{p.param}
                         {modified && (
@@ -288,7 +328,7 @@ export function TuneMapsView({
                     </td>
                     <td>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        {typeof cur === 'number' && p.min !== undefined && p.max !== undefined && (
+                        {typeof cur === 'number' && typeof p.min === 'number' && typeof p.max === 'number' && (
                           <input
                             type="range"
                             min={p.min}

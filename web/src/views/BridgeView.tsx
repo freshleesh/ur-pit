@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { BoardClient } from '../protocol/clients';
-import type { ChannelConfig, LinkStats, TopicGraphEntry } from '../protocol/types';
+import type { BoardStatic, ChannelConfig, LinkStats, TopicGraphEntry } from '../protocol/types';
 
 interface BridgeViewProps {
   board: BoardClient;
+  staticInfo: BoardStatic | null;
   channels: ChannelConfig;
   stats: LinkStats | null;
   rxBytesPerS: number;
@@ -15,6 +16,7 @@ interface BridgeViewProps {
 
 export function BridgeView({
   board,
+  staticInfo,
   channels,
   stats,
   rxBytesPerS,
@@ -24,7 +26,7 @@ export function BridgeView({
   onToast,
 }: BridgeViewProps) {
   const [topics, setTopics] = useState<TopicGraphEntry[]>([]);
-  const [watchMode, setWatchMode] = useState('manifest');
+  const [watchMode, setWatchMode] = useState(staticInfo?.watch_mode || 'manifest');
   const [filter, setFilter] = useState('');
   const [probingTopic, setProbingTopic] = useState<string | null>(null);
   const [probeBw, setProbeBw] = useState<{ kbps: number; ms: number } | null>(null);
@@ -34,6 +36,27 @@ export function BridgeView({
       const res = await board.getTopics();
       setTopics(res.topics);
       setWatchMode(res.watch_mode);
+      return;
+    } catch {
+      // Fallback to /api/state when /api/topics is not yet exposed by ur-control-board
+    }
+    try {
+      const st = await board.getState();
+      setWatchMode(staticInfo?.watch_mode || 'manifest');
+      if (st.topics) {
+        setTopics(
+          st.topics.map((t) => ({
+            name: t.name,
+            type: t.type,
+            in_manifest: Boolean(t.provider),
+            subscribed: true,
+            hz: t.hz,
+            bps: t.bps,
+            msg_bytes: t.msg_bytes,
+            age_s: t.age_s,
+          })),
+        );
+      }
     } catch {
       // ignore if board offline
     }

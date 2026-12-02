@@ -14,6 +14,7 @@ function parseArgs() {
     httpPort: 7600,
     wsPort: 7400,
     externalWsPort: null,
+    proxyApi: null,
     dist: null,
     replay: null,
     token: 'unicorn',
@@ -22,6 +23,7 @@ function parseArgs() {
     if (args[i] === '--http-port' && args[i + 1]) out.httpPort = Number(args[++i]);
     else if (args[i] === '--ws-port' && args[i + 1]) out.wsPort = Number(args[++i]);
     else if (args[i] === '--external-ws-port' && args[i + 1]) out.externalWsPort = Number(args[++i]);
+    else if (args[i] === '--proxy-api' && args[i + 1]) out.proxyApi = args[++i].replace(/\/$/, '');
     else if (args[i] === '--dist' && args[i + 1]) out.dist = path.resolve(webRoot, args[++i]);
     else if (args[i] === '--replay' && args[i + 1]) out.replay = path.resolve(args[++i]);
     else if (args[i] === '--token' && args[i + 1]) out.token = args[++i];
@@ -421,7 +423,7 @@ function computeLite() {
     },
     ev: state.events.length,
     last: state.events.at(-1)?.text ?? null,
-    active_slots: Object.fromEntries(state.slots.map((s) => [s.id, s.active])),
+    slots: Object.fromEntries(state.slots.map((s) => [s.id, s.active])),
     vars: state.vars,
     rec: state.rec,
     link_kind: state.link_kind,
@@ -502,6 +504,27 @@ const mimeTypes = {
 const httpServer = http.createServer((req, res) => {
   const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
   const parts = url.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+
+  if (cfg.proxyApi && parts[0] === 'api') {
+    const target = new URL(req.url || '/', cfg.proxyApi);
+    const proxyReq = http.request(
+      target,
+      {
+        method: req.method,
+        headers: { ...req.headers, host: target.host },
+      },
+      (proxyRes) => {
+        res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+        proxyRes.pipe(res);
+      },
+    );
+    proxyReq.on('error', (err) => {
+      if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: err.message }));
+    });
+    req.pipe(proxyReq);
+    return;
+  }
 
   const sendJson = (code, obj) => {
     const body = JSON.stringify(obj);
@@ -599,6 +622,9 @@ const httpServer = http.createServer((req, res) => {
     if (parts[1] === 'params') {
       return sendJson(200, { params: state.tunable_params });
     }
+    if (parts[1] === 'vars') {
+      return sendJson(200, { vars: state.vars });
+    }
     if (parts[1] === 'maps') {
       return sendJson(200, {
         maps_dir: '/work/maps',
@@ -664,7 +690,7 @@ const httpServer = http.createServer((req, res) => {
         uptime_s: (Date.now() - startTime) / 1000,
         link_kind: state.link_kind,
         vars: state.vars,
-        active_slots: lite.active_slots,
+        slots: lite.slots,
         drive_chain: lite.mo,
         unhealthy_modules: lite.m.filter((x) => x.h !== 'running').map((x) => ({ id: x.id, health: x.h })),
         failed_logs: {},
