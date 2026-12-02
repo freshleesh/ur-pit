@@ -129,7 +129,10 @@ export function App() {
         const wsPort = st.ws_port || 7400;
         tel.connect(`${proto}//${window.location.hostname}:${wsPort}`, token, initCh);
       } catch {
-        // Offline / pure .urtel mode
+        const wsOverride = new URLSearchParams(window.location.search).get('ws');
+        if (wsOverride) {
+          tel.connect(wsOverride, token, DEFAULT_CHANNELS);
+        }
       }
     };
     void init();

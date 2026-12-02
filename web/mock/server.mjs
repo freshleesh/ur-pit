@@ -10,10 +10,18 @@ const webRoot = path.resolve(__dirname, '..');
 
 function parseArgs() {
   const args = process.argv.slice(2);
-  const out = { httpPort: 7600, wsPort: 7400, dist: null, replay: null, token: 'unicorn' };
+  const out = {
+    httpPort: 7600,
+    wsPort: 7400,
+    externalWsPort: null,
+    dist: null,
+    replay: null,
+    token: 'unicorn',
+  };
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--http-port' && args[i + 1]) out.httpPort = Number(args[++i]);
     else if (args[i] === '--ws-port' && args[i + 1]) out.wsPort = Number(args[++i]);
+    else if (args[i] === '--external-ws-port' && args[i + 1]) out.externalWsPort = Number(args[++i]);
     else if (args[i] === '--dist' && args[i + 1]) out.dist = path.resolve(webRoot, args[++i]);
     else if (args[i] === '--replay' && args[i + 1]) out.replay = path.resolve(args[++i]);
     else if (args[i] === '--token' && args[i + 1]) out.token = args[++i];
@@ -138,7 +146,7 @@ const state = {
   host: '127.0.0.1',
   link_kind: 'LOCAL',
   motion_topic: '/vesc/ackermann_cmd',
-  ws_port: cfg.wsPort,
+  ws_port: cfg.externalWsPort ?? cfg.wsPort,
   token: cfg.token,
   vars: {
     map: 'hall_v2',
@@ -1294,6 +1302,10 @@ function modeNameFactor(t) {
 httpServer.listen(cfg.httpPort, '0.0.0.0', () => {
   console.log(`[mock] ur-pit-board HTTP/SSE listening on http://127.0.0.1:${cfg.httpPort}${cfg.dist ? ` (serving ${cfg.dist})` : ''}`);
 });
-wsServer.listen(cfg.wsPort, '0.0.0.0', () => {
-  console.log(`[mock] ur-pit-bridge WebSocket listening on ws://127.0.0.1:${cfg.wsPort}`);
-});
+if (cfg.externalWsPort === null) {
+  wsServer.listen(cfg.wsPort, '0.0.0.0', () => {
+    console.log(`[mock] ur-pit-bridge WebSocket listening on ws://127.0.0.1:${cfg.wsPort}`);
+  });
+} else {
+  console.log(`[mock] using external WebSocket on port ${cfg.externalWsPort}`);
+}

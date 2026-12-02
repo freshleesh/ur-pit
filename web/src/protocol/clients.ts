@@ -27,6 +27,8 @@ export class TelemetryClient {
   private closedByUser = false;
   private reconnectTimer: number | null = null;
   private pingTimer: number | null = null;
+  private creditFlushTimer: number | null = null;
+  private tokenTimer: number | null = null;
   private bytesAcked = 0;
   private lastCreditSent = 0;
   private cmdSeq = 1;
@@ -49,17 +51,23 @@ export class TelemetryClient {
   }
 
   updateToken(token: string): void {
+    if (token === this.token) return;
     this.token = token;
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.send({
-        tag: 'Hello',
-        data: { version: PROTOCOL_VERSION, client: 'ur-pit-web', token: this.token },
-      });
+    if (this.tokenTimer !== null) {
+      window.clearTimeout(this.tokenTimer);
+      this.tokenTimer = null;
     }
+    if (!this.url || this.closedByUser) return;
+    // ur-telemetry authenticates on the initial ClientMsg::Hello frame, so reconnect once typing settles.
+    this.tokenTimer = window.setTimeout(() => {
+      this.tokenTimer = null;
+      if (!this.closedByUser && this.url) {
+        this.connect(this.url, this.token, this.pendingChannels ?? undefined);
+      }
+    }, 250);
   }
 
-  disconnect(): void {
-    this.closedByUser = true;
+  private clearTimers(): void {
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -68,6 +76,19 @@ export class TelemetryClient {
       window.clearInterval(this.pingTimer);
       this.pingTimer = null;
     }
+    if (this.creditFlushTimer !== null) {
+      window.clearTimeout(this.creditFlushTimer);
+      this.creditFlushTimer = null;
+    }
+    if (this.tokenTimer !== null) {
+      window.clearTimeout(this.tokenTimer);
+      this.tokenTimer = null;
+    }
+  }
+
+  disconnect(): void {
+    this.closedByUser = true;
+    this.clearTimers();
     if (this.ws) {
       this.ws.close();
       this.ws = null;
@@ -114,9 +135,21 @@ export class TelemetryClient {
           return;
         }
         this.bytesAcked += byteLen;
-        if (this.bytesAcked - this.lastCreditSent >= 4096) {
+        if (this.bytesAcked - this.lastCreditSent >= 2048) {
+          if (this.creditFlushTimer !== null) {
+            window.clearTimeout(this.creditFlushTimer);
+            this.creditFlushTimer = null;
+          }
           this.lastCreditSent = this.bytesAcked;
           this.send({ tag: 'Credit', data: this.bytesAcked });
+        } else if (this.creditFlushTimer === null && this.bytesAcked > this.lastCreditSent) {
+          this.creditFlushTimer = window.setTimeout(() => {
+            this.creditFlushTimer = null;
+            if (this.bytesAcked > this.lastCreditSent) {
+              this.lastCreditSent = this.bytesAcked;
+              this.send({ tag: 'Credit', data: this.bytesAcked });
+            }
+          }, 50);
         }
         if (msg.tag === 'Pong') {
           const rtt = Math.max(0, (performance.now() / 1000 - msg.data.client_t) * 1000);
@@ -136,6 +169,10 @@ export class TelemetryClient {
       if (this.pingTimer !== null) {
         window.clearInterval(this.pingTimer);
         this.pingTimer = null;
+      }
+      if (this.creditFlushTimer !== null) {
+        window.clearTimeout(this.creditFlushTimer);
+        this.creditFlushTimer = null;
       }
       if (!this.closedByUser) {
         this.cb.onStatus('disconnected', 'reconnecting');
