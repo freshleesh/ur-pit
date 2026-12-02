@@ -13,3 +13,5 @@ path = "src/main.rs"
 serde.workspace = true
 serde_json.workspace = true
 ur-telemetry = { path = "../ur-telemetry" }
+# auth.rs only (SHA-256 / HMAC for the password login); no server is started by the CLI.
+ur-control-board = { path = "../ur-control-board" }

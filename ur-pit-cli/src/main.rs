@@ -4,6 +4,10 @@
 //!   ur-pit record  --connect HOST[:PORT] --out RUN.urtel [--token T] [--seconds N]
 //!   ur-pit rec     start|stop|bookmark --connect HOST[:PORT] --token T [--label L]   (car-side .urtel)
 //!   ur-pit info    RUN.urtel [--json]
+//!   ur-pit password set [--file F]        set the car's password (default ~/.config/ur-pit/password, 0600)
+//!   ur-pit login   --board HOST[:7600] [--password-file F]   print a session (use it as --token)
+//! With a password on the car, watch / rec take --board HOST[:7600] [--password-file F] instead of
+//! --token: they log in (the password never leaves this machine) and use the session.
 //!   ur-pit analyze RUN.urtel [--json]
 //!
 //! `watch` counts what arrives per message kind (rate, bytes); with `--channels` it first sends a
@@ -18,7 +22,7 @@ use ur_telemetry::client::{Client, ClientConfig};
 use ur_telemetry::{ChannelConfig, Command, Msg};
 
 fn usage() -> ! {
-    eprintln!("{}", include_str!("main.rs").lines().skip(2).take(6).map(|l| l.trim_start_matches("//!")).collect::<Vec<_>>().join("\n"));
+    eprintln!("{}", include_str!("main.rs").lines().skip(2).take(11).map(|l| l.trim_start_matches("//!")).collect::<Vec<_>>().join("\n"));
     std::process::exit(2)
 }
 
@@ -74,6 +78,8 @@ fn main() {
         "watch" => watch(&args),
         "record" => record(&args),
         "rec" => rec(&args),
+        "password" => password(&args),
+        "login" => login_cmd(&args),
         "info" => info(&args),
         "analyze" => analyze(&args),
         _ => usage(),
@@ -84,9 +90,94 @@ fn main() {
     }
 }
 
+fn default_password_file() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".config/ur-pit/password")
+}
+
+/// One HTTP request to the board; returns the JSON body.
+fn http(host: &str, method: &str, path: &str, body: &str) -> Result<Value, String> {
+    use std::io::{Read, Write};
+    let addr = if host.contains(':') { host.to_string() } else { format!("{host}:7600") };
+    let mut s = std::net::TcpStream::connect(&addr).map_err(|e| format!("{addr}: {e}"))?;
+    s.set_read_timeout(Some(Duration::from_secs(10))).ok();
+    write!(s, "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).map_err(|e| e.to_string())?;
+    let mut out = String::new();
+    s.read_to_string(&mut out).map_err(|e| e.to_string())?;
+    let b = out.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
+    serde_json::from_str(b).map_err(|e| format!("bad answer from the board: {e}"))
+}
+
+/// Password login (challenge-response, see ur-control-board auth.rs): returns a session.
+fn login(board: &str, password_file: &std::path::Path) -> Result<String, String> {
+    let pw = ur_control_board::auth::read_password(password_file).ok_or_else(|| format!("no password in {}", password_file.display()))?;
+    let c = http(board, "GET", "/api/login", "")?;
+    if c["enabled"] != json!(true) {
+        return Err("the car has no password set: use --token".into());
+    }
+    let nonce = c["nonce"].as_str().unwrap_or("");
+    let proof = ur_control_board::auth::hex(&ur_control_board::auth::hmac_sha256(pw.as_bytes(), nonce.as_bytes()));
+    let r = http(board, "POST", "/api/login", &json!({"nonce": nonce, "proof": proof}).to_string())?;
+    r["session"].as_str().map(String::from).ok_or_else(|| r["error"].as_str().unwrap_or("login refused").to_string())
+}
+
+/// --token T, or a login with --board HOST [--password-file F].
+fn token(args: &Args) -> Result<String, String> {
+    if let Some(t) = args.opts.get("token") {
+        return Ok(t.clone());
+    }
+    match args.opts.get("board") {
+        Some(b) => {
+            let f = args.opts.get("password-file").map(std::path::PathBuf::from).unwrap_or_else(default_password_file);
+            login(b, &f)
+        }
+        None => Ok(String::new()),
+    }
+}
+
 fn connect(args: &Args, name: &str) -> Result<Client, String> {
     let addr = args.opts.get("connect").ok_or("--connect HOST[:PORT] is required")?.clone();
-    Ok(Client::connect(ClientConfig { addr, name: name.into(), token: args.opts.get("token").cloned().unwrap_or_default() }))
+    Ok(Client::connect(ClientConfig { addr, name: name.into(), token: token(args)? }))
+}
+
+fn login_cmd(args: &Args) -> Result<(), String> {
+    let b = args.opts.get("board").ok_or("--board HOST[:7600] is required")?;
+    let f = args.opts.get("password-file").map(std::path::PathBuf::from).unwrap_or_else(default_password_file);
+    println!("{}", login(b, &f)?);
+    Ok(())
+}
+
+/// Sets the password (asked twice on the terminal, not echoed) into a file only this user reads.
+fn password(args: &Args) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if args.rest.first().map(String::as_str) != Some("set") {
+        return Err("usage: ur-pit password set [--file F]".into());
+    }
+    let f = args.opts.get("file").map(std::path::PathBuf::from).unwrap_or_else(default_password_file);
+    let ask = |prompt: &str| -> Result<String, String> {
+        eprint!("{prompt}");
+        let _ = std::process::Command::new("stty").arg("-echo").stdin(std::process::Stdio::inherit()).status();
+        let mut l = String::new();
+        let r = std::io::stdin().read_line(&mut l);
+        let _ = std::process::Command::new("stty").arg("echo").stdin(std::process::Stdio::inherit()).status();
+        eprintln!();
+        r.map_err(|e| e.to_string())?;
+        Ok(l.trim().to_string())
+    };
+    let a = ask("new password: ")?;
+    if a.chars().count() < 8 {
+        return Err("at least 8 characters".into());
+    }
+    if ask("again: ")? != a {
+        return Err("the two do not match".into());
+    }
+    if let Some(d) = f.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    let mut w = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+    writeln!(w, "{a}").map_err(|e| e.to_string())?;
+    eprintln!("password saved in {} (only you can read it); the car's board and bridge read it on every login", f.display());
+    Ok(())
 }
 
 fn watch(args: &Args) -> Result<(), String> {

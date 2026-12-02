@@ -81,6 +81,16 @@ pub struct ServerConfig {
     pub record: Option<PathBuf>,
 }
 
+/// A token validator shared with the accept threads.
+#[derive(Clone)]
+pub struct TokenCheck(pub std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for TokenCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TokenCheck")
+    }
+}
+
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
@@ -180,6 +190,8 @@ struct Hub {
     rec: Option<SyncSender<Frame>>,
     rec_dropped: AtomicU64,
     cmd_tx: SyncSender<CommandIn>,
+    /// Extra check for the hello's token (password-login sessions), set with `Server::set_auth`.
+    auth: Mutex<Option<TokenCheck>>,
     next_id: AtomicU64,
     published: AtomicU64,
     rate_limited: AtomicU64,
@@ -293,6 +305,7 @@ impl Server {
             rec,
             rec_dropped: AtomicU64::new(0),
             cmd_tx,
+            auth: Mutex::new(None),
             next_id: AtomicU64::new(1),
             published: AtomicU64::new(0),
             rate_limited: AtomicU64::new(0),
@@ -383,6 +396,12 @@ impl Server {
             ok,
             message,
         );
+    }
+
+    /// Also accept hello tokens this function approves (e.g. password-login sessions), next to the
+    /// shared `token` of the configuration.
+    pub fn set_auth(&self, f: TokenCheck) {
+        *self.hub.auth.lock().unwrap() = Some(f);
     }
 
     pub fn stats(&self) -> ServerStats {
@@ -541,7 +560,8 @@ fn handle_client(h: Arc<Hub>, s: TcpStream) {
         eprintln!("[pitwall] refused {peer}: {r}");
         return refuse(s, &r, &h.cfg.car);
     }
-    let authenticated = !h.cfg.token.is_empty() && hello.token == h.cfg.token;
+    let authenticated = (!h.cfg.token.is_empty() && hello.token == h.cfg.token)
+        || h.auth.lock().unwrap().as_ref().is_some_and(|f| (f.0)(&hello.token));
     if h.cfg.telemetry_needs_token && !authenticated {
         eprintln!("[pitwall] refused {peer}: bad token");
         return refuse(s, "token required", &h.cfg.car);

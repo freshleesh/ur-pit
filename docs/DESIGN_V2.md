@@ -420,6 +420,17 @@ Agreed between Track A and Track B while implementing; the code follows these.
    `Path` = speed). Events on `events_text` may be JSON `{"kind", "text", "value"}`. State text is sent at most 10 Hz.
    A car-side recording starts with the latest Meta / Track / Map.
 10. **Web build.** The board serves `UR_PIT_WEB_DIR` (index fallback, `assets/` immutable, `.gz` when accepted).
+11. **Password login** (replaces the shared token for people; the token still works when no password is set).
+    The car keeps its password in a 0600 file named by `UR_PIT_PASSWORD_FILE` (`ur-pit password set` writes
+    `~/.config/ur-pit/password`). `GET /api/login` → `{enabled, nonce}` (one use, 60 s); `POST /api/login
+    {nonce, proof}` with `proof = hex(HMAC-SHA256(password, nonce))` → `{session, expires_s}` (12 h); the session is
+    then used wherever a token was (`"token"` in bodies, the telemetry `Hello`). `POST /api/logout {token}`. More than
+    10 wrong proofs in a minute refuse every login for that minute. Sessions are shared with `ur_pit_bridge` through
+    `<state_dir>/sessions.json` (0600). The password never crosses the network; a session does, in clear, as the
+    token did (no HTTPS on the car's LAN, see below). The web asks for the password when `password_login` is true and
+    stores only the session (localStorage when "remember", else sessionStorage); a 403 or a refused `Hello` asks again.
+    `ur-pit login --board HOST` prints a session for scripts. HTTPS is left out for now: there is no public CA
+    offline, so it would need a team CA installed on every laptop (or a certificate warning per device and port).
 
 Verified end to end: `ros/test/fake_car.py` (standard topics), racestack's built-in simulator under `ur_pit_board`
 on the 4080s and on unicorn3 (2 laps of 18.25 s in the bridge's recording), unicorn3's real IMU without battery.

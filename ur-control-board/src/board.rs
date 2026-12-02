@@ -97,6 +97,8 @@ pub struct Board {
     lite_sent: Mutex<BTreeMap<String, f64>>,
     /// Telemetry channel configuration for the bridge (DESIGN_V2 §4 `bridge.channels`).
     channels: Mutex<Value>,
+    /// Password logins and sessions (auth.rs); without a password file the shared token is used.
+    pub auth: crate::auth::Auth,
     /// Topics the ROS side currently subscribes to (it reports them).
     subscribed: Mutex<BTreeSet<String>>,
     /// Topics the ROS side cannot measure (a message type it was not built with).
@@ -170,6 +172,7 @@ impl Board {
             }
         }
         let host = std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).unwrap_or_default();
+        let auth = crate::auth::Auth::new(crate::password_file(), &state_dir);
         Self {
             man: std::sync::RwLock::new(Arc::new(manifest)),
             sup: Supervisor::new(state_dir),
@@ -186,6 +189,7 @@ impl Board {
             held: Arc::new(Mutex::new(BTreeMap::new())),
             lite_sent: Mutex::new(BTreeMap::new()),
             channels: Mutex::new(Value::Null),
+            auth,
             subscribed: Mutex::new(BTreeSet::new()),
             unmeasurable: Mutex::new(BTreeSet::new()),
             probes: Mutex::new(BTreeMap::new()),
@@ -203,7 +207,11 @@ impl Board {
         self.commands
     }
 
+    /// With a password set: a live session from POST /api/login. Without: the shared token.
     pub fn check_token(&self, t: &str) -> bool {
+        if self.auth.enabled() {
+            return self.auth.check(t);
+        }
         // Length-independent comparison of the bytes.
         let a = self.token.as_bytes();
         let b = t.as_bytes();
@@ -596,7 +604,7 @@ impl Board {
             "board": manifest.board, "mode": manifest.mode, "host": self.host,
             "motion_topic": manifest.motion_topic, "layers": manifest.layers,
             "modules": modules, "edges": edges, "actions": manifest.actions, "links": manifest.links,
-            "commands": self.commands, "token_required": !self.token.is_empty(),
+            "commands": self.commands, "token_required": !self.token.is_empty() || self.auth.enabled(), "password_login": self.auth.enabled(),
         })
     }
 
@@ -696,7 +704,8 @@ impl Board {
             "host": self.host,
             "uptime_s": self.t0.elapsed().as_secs_f64(),
             "commands": self.commands,
-            "token_required": !self.token.is_empty(),
+            "token_required": !self.token.is_empty() || self.auth.enabled(),
+            "password_login": self.auth.enabled(),
             "layers": manifest.layers,
             "modules": st,
             "edges": edges,

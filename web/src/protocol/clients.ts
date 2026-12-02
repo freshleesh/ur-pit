@@ -236,6 +236,9 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
       typeof parsed === 'object' && parsed !== null && 'error' in parsed
         ? String((parsed as { error: unknown }).error)
         : `HTTP ${res.status}`;
+    // The car refused our session (expired, logged out elsewhere, password changed): the app asks
+    // for the password again.
+    if (res.status === 403 && msg === 'wrong token') window.dispatchEvent(new Event('ur-pit-auth'));
     throw new Error(msg);
   }
   return parsed as T;

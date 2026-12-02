@@ -286,6 +286,26 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
             json_resp(&mut s, 200, &v)
         }
         ("GET", ["api", "snapshot"]) => json_resp(&mut s, 200, &b.snapshot()),
+        // Password login (auth.rs): a nonce, then HMAC-SHA256(password, nonce) -> a session.
+        ("GET", ["api", "login"]) => json_resp(&mut s, 200, &json!({"enabled": b.auth.enabled(), "nonce": b.auth.challenge()})),
+        ("POST", ["api", "login"]) => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            match b.auth.login(body["nonce"].as_str().unwrap_or(""), body["proof"].as_str().unwrap_or("")) {
+                Ok((session, ttl)) => {
+                    b.event("info", "login".into());
+                    json_resp(&mut s, 200, &json!({"ok": true, "session": session, "expires_s": ttl}))
+                }
+                Err(e) => {
+                    b.event("warn", format!("login refused: {e}"));
+                    json_resp(&mut s, 403, &json!({"ok": false, "error": e}))
+                }
+            }
+        }
+        ("POST", ["api", "logout"]) => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            b.auth.logout(body["token"].as_str().unwrap_or(""));
+            json_resp(&mut s, 200, &json!({"ok": true}))
+        }
         ("GET", ["api", "vars"]) => json_resp(&mut s, 200, &json!({"vars": b.manifest().vars})),
         ("POST", ["api", "vars"]) => {
             let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));

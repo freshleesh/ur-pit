@@ -336,6 +336,8 @@ export interface BoardStatic {
   link_kind?: LinkKind;
   commands: boolean;
   token_required: boolean;
+  /** The car has a password: log in with it (POST /api/login) instead of a shared token. */
+  password_login?: boolean;
   bridge_channels?: Partial<ChannelConfig> | null;
 }
 
@@ -362,11 +364,8 @@ export interface BoardLite {
   slots?: Record<string, string>;
   active_slots?: Record<string, string>;
   vars?: Record<string, string>;
-  rec?: {
-    recording: boolean;
-    file?: string | null;
-    frames?: number;
-  };
+  /** The board sends the current recording file name, or null when not recording. */
+  rec?: string | null;
   link_kind?: LinkKind;
   bridge_bps?: number;
 }

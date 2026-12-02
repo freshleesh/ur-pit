@@ -22,14 +22,17 @@ The web viewer: `cd web && npm ci && npm run build` → `web/dist` (precompresse
 ## Run
 
 ```bash
-export UR_PIT_WEB_DIR=$PWD/web/dist
-ros/target/release/ur_pit_board --ros-args -p config:=ur-pit.yaml -p token:=SECRET -p autostart:=true \
-    -p vars:=token=SECRET,config=$PWD/ur-pit.yaml
+ur-pit password set                                   # once per car: asked twice, kept in ~/.config/ur-pit/password (0600)
+export UR_PIT_WEB_DIR=$PWD/web/dist UR_PIT_PASSWORD_FILE=~/.config/ur-pit/password
+ros/target/release/ur_pit_board --ros-args -p config:=ur-pit.yaml -p autostart:=true -p vars:=config=$PWD/ur-pit.yaml
 ```
 
-Open `http://<car>.local:7600/?token=SECRET` (the browser remembers the token). Declare `ur_pit_bridge` as a module
-of the manifest (`launch: [.../ur_pit_bridge, --ros-args, -p, "config:=${config}", -p, "token:=${token}"]`,
-`autostart: true`) so the board runs it. Use loopback-only DDS on the car (`test/cyclonedds-local.xml`).
+Open `http://<car>.local:7600/` and log in with the car's password (the browser answers a one-time challenge, so the
+password itself never crosses the WiFi; see DESIGN_V2 §9.11). Scripts: `ur-pit login --board <car>` prints a session.
+Declare `ur_pit_bridge` as a module of the manifest (`launch: [.../ur_pit_bridge, --ros-args, -p,
+"config:=${config}", -p, "state_dir:=..."]`, the same `state_dir` as the board, `autostart: true`) so the board runs
+it; it inherits `UR_PIT_PASSWORD_FILE` and accepts the board's sessions. Without a password, `-p token:=SECRET` (and
+`?token=SECRET` in the address) works as before. Use loopback-only DDS on the car (`test/cyclonedds-local.xml`).
 
 Agents and scripts: `GET /api/snapshot` (one JSON with what is wrong and why), and `ur-pit` (the CLI:
 `watch`, `record`, `rec start|stop|bookmark`, `info`, `analyze --json`).

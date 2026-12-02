@@ -143,6 +143,9 @@ fn run() -> R<()> {
     let state_dir = std::path::PathBuf::from(param_str(&node, "state_dir", "/tmp/ur-control-board"));
     let ch_file = state_dir.join("bridge_channels.json");
     let token = param_str(&node, "token", "");
+    // Password logins (board POST /api/login): sessions in <state_dir>/sessions.json are accepted.
+    let password = ur_control_board::password_file().and_then(|p| ur_control_board::auth::read_password(&p)).is_some();
+    let sessions_file = state_dir.join("sessions.json");
     let car = param_str(&node, "car", "ego");
     let bind = param_str(&node, "bind", &format!("0.0.0.0:{}", bcfg.ws_port));
 
@@ -158,13 +161,14 @@ fn run() -> R<()> {
         token: token.clone(),
         allow_commands: vec!["initial_pose".into(), "channels".into(), "record".into()],
         max_clients: bcfg.max_viewers.max(1),
-        telemetry_needs_token: bcfg.viewer_token_required && !token.is_empty(),
+        telemetry_needs_token: bcfg.viewer_token_required && (!token.is_empty() || password),
         // The bridge rate-limits per channel; the server only keeps latest-wins slots.
         rates: Rates { car: 1000.0, stack: 1000.0, obstacles: 1000.0, scan: 1000.0 },
         ..Default::default()
     })?;
+    srv.set_auth(ur_telemetry::server::TokenCheck(Arc::new(move |t: &str| ur_control_board::auth::session_valid(&sessions_file, t))));
     eprintln!("[ur_pit_bridge] {} on {bind} (TCP + WebSocket), at most {} viewers, token {}, channels {:?}", manifest.board, bcfg.max_viewers,
-              if bcfg.viewer_token_required && !token.is_empty() { "required to watch" } else { "for commands only" }, ch);
+              if bcfg.viewer_token_required && (!token.is_empty() || password) { "required to watch" } else { "for commands only" }, ch);
 
     let st = Rc::new(RefCell::new(St {
         srv,

@@ -13,6 +13,9 @@ interface HeaderProps {
   linkKind: LinkKind;
   token: string;
   onTokenChange: (t: string) => void;
+  /** The car uses password login: show Log out instead of the token field. */
+  passwordLogin?: boolean;
+  onLogout?: () => void;
   recordingActive: boolean;
   onRecToggle: () => void;
   onBookmark: () => void;
@@ -33,6 +36,8 @@ export function Header(props: HeaderProps) {
     linkKind,
     token,
     onTokenChange,
+    passwordLogin,
+    onLogout,
     recordingActive,
     onRecToggle,
     onBookmark,
@@ -126,6 +131,11 @@ export function Header(props: HeaderProps) {
         </button>
       </div>
 
+      {passwordLogin ? (
+        <button className="btn" style={{ padding: '3px 8px', fontSize: 11 }} onClick={onLogout} title="End this session on the car">
+          {token ? 'LOG OUT' : 'LOG IN'}
+        </button>
+      ) : (
       <label className="pill" style={{ padding: '2px 8px' }} title="Shared control token">
         <span style={{ fontSize: 11 }}>KEY</span>
         <input
@@ -137,6 +147,7 @@ export function Header(props: HeaderProps) {
           placeholder="token"
         />
       </label>
+      )}
 
       <button className="estop-btn" onClick={onEstop} title="Immediate Emergency Stop (Zero Velocity)">
         E-STOP

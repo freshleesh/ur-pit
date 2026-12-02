@@ -1,3 +1,5 @@
+import { login, logout } from './protocol/auth';
+import { LoginDialog } from './components/LoginDialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Header, type TabId } from './components/Header';
 import { BoardClient, TelemetryClient } from './protocol/clients';
@@ -38,10 +40,18 @@ function normalizeChannels(raw?: Partial<ChannelConfig> | null): ChannelConfig {
 }
 
 function initialToken(): string {
-  const q = new URLSearchParams(window.location.search).get('token');
-  if (q) return q;
+  // Legacy shared token in the URL (?token=): taken once, then removed from the address bar so it
+  // does not end up in the history or in shared links.
+  const params = new URLSearchParams(window.location.search);
+  const q = params.get('token');
+  if (q) {
+    params.delete('token');
+    const rest = params.toString();
+    window.history.replaceState(null, '', window.location.pathname + (rest ? `?${rest}` : '') + window.location.hash);
+    return q;
+  }
   try {
-    return window.localStorage.getItem('ur_pit_token') || '';
+    return window.sessionStorage.getItem('ur_pit_token') || window.localStorage.getItem('ur_pit_token') || '';
   } catch {
     return '';
   }
@@ -90,15 +100,43 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3500);
   }, []);
 
-  const updateToken = useCallback((next: string) => {
+  const updateToken = useCallback((next: string, remember = true) => {
     setToken(next);
     try {
-      window.localStorage.setItem('ur_pit_token', next);
+      window.localStorage.removeItem('ur_pit_token');
+      window.sessionStorage.removeItem('ur_pit_token');
+      if (next) (remember ? window.localStorage : window.sessionStorage).setItem('ur_pit_token', next);
     } catch {
       // ignore storage failure
     }
     telemetryRef.current?.updateToken(next);
   }, []);
+
+  // Password login (board auth): ask when the car has a password and we hold no session, or when
+  // the car refuses ours (expired, password changed).
+  const [needLogin, setNeedLogin] = useState(false);
+  const passwordLogin = Boolean(staticInfo?.password_login);
+  const passwordLoginRef = useRef(false);
+  passwordLoginRef.current = passwordLogin;
+  useEffect(() => {
+    if (passwordLogin && !token) setNeedLogin(true);
+  }, [passwordLogin, token]);
+  useEffect(() => {
+    const onAuth = () => setNeedLogin(true);
+    window.addEventListener('ur-pit-auth', onAuth);
+    return () => window.removeEventListener('ur-pit-auth', onAuth);
+  }, []);
+  const doLogin = useCallback(async (password: string, remember: boolean) => {
+    const session = await login('', password);
+    updateToken(session, remember);
+    setNeedLogin(false);
+    showToast('Logged in');
+  }, [updateToken, showToast]);
+  const doLogout = useCallback(() => {
+    void logout('', token).catch(() => {});
+    updateToken('');
+    setNeedLogin(true);
+  }, [token, updateToken]);
 
   const pushChannels = useCallback(
     (next: ChannelConfig) => {
@@ -126,7 +164,9 @@ export function App() {
         rxBytesAccumRef.current += rawBytes;
         // The car refuses a viewer without the token or beyond its viewer limit: say why.
         if (msg.tag === 'Hello' && !msg.data.accepted) {
-          showToast(`Telemetry refused by the car: ${msg.data.reason || 'no reason given'}`);
+          // A missing or expired session: the login dialog says it (when the car has a password).
+          if (/token/i.test(msg.data.reason)) setNeedLogin(true);
+          if (!(passwordLoginRef.current && /token/i.test(msg.data.reason))) showToast(`Telemetry refused by the car: ${msg.data.reason || 'no reason given'}`);
         }
         if (msg.tag === 'Stats') setLinkStats(msg.data);
         if (msg.tag === 'Ack' && (!msg.data.ok || msg.data.id > 0)) {
@@ -271,6 +311,7 @@ export function App() {
 
   return (
     <div className="app-shell">
+      {needLogin && passwordLogin && <LoginDialog carName={staticInfo?.board ?? 'ur-pit'} onLogin={doLogin} />}
       <Header
         staticInfo={staticInfo}
         lite={lite}
@@ -282,9 +323,11 @@ export function App() {
         linkKind={lite?.link_kind ?? staticInfo?.link_kind ?? 'LOCAL'}
         token={token}
         onTokenChange={updateToken}
-        recordingActive={Boolean(lite?.rec?.recording)}
+        passwordLogin={passwordLogin}
+        onLogout={doLogout}
+        recordingActive={Boolean(lite?.rec)}
         onRecToggle={() => {
-          const nextAction = lite?.rec?.recording ? 'stop' : 'start';
+          const nextAction = lite?.rec ? 'stop' : 'start';
           telemetryRef.current?.recordControl(nextAction, '');
           showToast(`Recording ${nextAction} requested`);
         }}

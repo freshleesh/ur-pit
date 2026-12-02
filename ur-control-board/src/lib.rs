@@ -10,6 +10,7 @@
 //! [`run`]. The `ur-control-board` binary runs the same board with a synthetic topic feed
 //! (`--demo`) for trying the page without ROS.
 
+pub mod auth;
 pub mod beacon;
 pub mod board;
 pub mod manifest;
@@ -51,6 +52,12 @@ pub fn run(manifest: manifest::Manifest, topics: Arc<topics::TopicTable>, opt: O
 }
 
 /// Like [`run`], and calls `on_ready` with the board once it exists (the demo feed uses it).
+/// The password file (`UR_PIT_PASSWORD_FILE`). When it holds a password, logins (auth.rs) replace the
+/// shared token: commands and the telemetry need a session obtained with the password.
+pub fn password_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("UR_PIT_PASSWORD_FILE").map(std::path::PathBuf::from)
+}
+
 /// Niceness for the board's own threads (HTTP handlers, sparkline, beacon), from
 /// `UR_PIT_BOARD_NICE` (unset: unchanged). Modules are spawned by the supervisor's own thread and
 /// keep the niceness the board started with.
@@ -63,11 +70,16 @@ pub fn nice_board_thread() {
 pub fn run_with(manifest: manifest::Manifest, topics: Arc<topics::TopicTable>, opt: Options,
                 stop: Option<Arc<AtomicBool>>,
                 on_ready: Option<Box<dyn FnOnce(Arc<board::Board>, Arc<AtomicBool>) + Send>>) -> Result<(), String> {
-    let commands = opt.commands.unwrap_or(is_loopback(&opt.bind) || !opt.token.is_empty());
-    if commands && !is_loopback(&opt.bind) && opt.token.is_empty() {
-        eprintln!("[control_board] WARNING: commands enabled on {} without a token", opt.bind);
+    // A password (UR_PIT_PASSWORD_FILE, see auth.rs) enables commands like a token does.
+    let password = password_file().and_then(|p| auth::read_password(&p)).is_some();
+    let commands = opt.commands.unwrap_or(is_loopback(&opt.bind) || !opt.token.is_empty() || password);
+    if commands && !is_loopback(&opt.bind) && opt.token.is_empty() && !password {
+        eprintln!("[control_board] WARNING: commands enabled on {} without a token or password", opt.bind);
     }
-    let token_required = !opt.token.is_empty();
+    if password {
+        eprintln!("[control_board] password login on (UR_PIT_PASSWORD_FILE)");
+    }
+    let token_required = !opt.token.is_empty() || password;
     let board = Arc::new(board::Board::new(manifest, topics, opt.token.clone(), commands, opt.bridge_file.clone(), opt.state_dir.clone()));
     let stop = stop.unwrap_or_else(server::install_signal_flag);
     eprintln!("[control_board] {} on http://{} (commands {})", board.manifest().board, opt.bind,
