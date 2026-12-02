@@ -117,9 +117,12 @@ pub trait ParamSink: Send + Sync {
 pub type ActionSink = Box<dyn Fn(&PublishSpec) -> Result<(), String> + Send + Sync>;
 
 fn topic_health(spec: Option<&TopicSpec>, v: Option<&TopicView>) -> TopicHealth {
-    let Some(v) = v else { return TopicHealth::Never };
+    // Heavy topics the board does not measure (watch mode, DESIGN_V2 §1.2): no data is expected,
+    // so they count as fine rather than "never seen".
+    let unmeasured = spec.is_some_and(|s| !s.measure && crate::manifest::HEAVY_TYPES.contains(&s.ty.as_str()));
+    let Some(v) = v else { return if unmeasured { TopicHealth::Ok } else { TopicHealth::Never } };
     if v.total == 0 {
-        return TopicHealth::Never;
+        return if unmeasured { TopicHealth::Ok } else { TopicHealth::Never };
     }
     let (exp, latched) = spec.map_or((0.0, false), |s| (s.hz, s.latched));
     if latched || exp <= 0.0 {
@@ -780,8 +783,8 @@ impl Board {
             .filter(|m| matches!(m["health"].as_str(), Some("failed" | "blocked" | "degraded" | "offline")))
             .map(|m| {
                 let id = m["id"].as_str().unwrap_or("");
-                let missing: Vec<&Value> = m["requires"].as_array().map(|r| r.iter().filter(|t| t["health"] != "live").map(|t| &t["topic"]).collect()).unwrap_or_default();
-                let slow: Vec<&Value> = m["provides"].as_array().map(|r| r.iter().filter(|t| t["health"] != "live").map(|t| &t["topic"]).collect()).unwrap_or_default();
+                let missing: Vec<&Value> = m["requires"].as_array().map(|r| r.iter().filter(|t| t["health"] != "live" && t["health"] != "ok").map(|t| &t["topic"]).collect()).unwrap_or_default();
+                let slow: Vec<&Value> = m["provides"].as_array().map(|r| r.iter().filter(|t| t["health"] != "live" && t["health"] != "ok").map(|t| &t["topic"]).collect()).unwrap_or_default();
                 json!({"id": id, "name": m["name"], "health": m["health"], "missing_inputs": missing,
                        "outputs_not_live": slow, "log_tail": self.sup.log(id, 30)})
             })
