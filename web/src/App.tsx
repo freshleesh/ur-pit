@@ -220,6 +220,37 @@ export function App() {
     });
   };
 
+  // Global keyboard shortcuts (Space: replay play/pause, M: bookmark, 2/3: 2D/3D view)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.code === 'Space' && replayRun) {
+        e.preventDefault();
+        setPlaying((p) => !p);
+      } else if (e.key === 'm' || e.key === 'M') {
+        telemetryRef.current?.recordControl('bookmark', 'hotkey_M');
+        showToast('Bookmark marker sent (M)');
+      } else if (activeTab === 'race' && e.key === '2') {
+        setView3D(false);
+        pushChannels({
+          ...channels,
+          pointcloud3d: { ...channels.pointcloud3d, enabled: false },
+        });
+      } else if (activeTab === 'race' && e.key === '3') {
+        setView3D(true);
+        pushChannels({
+          ...channels,
+          pointcloud3d: { ...channels.pointcloud3d, enabled: true },
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [replayRun, activeTab, channels, pushChannels, showToast]);
+
   const activeRun = replayRun ?? liveRunRef.current;
   const activeCar = activeRun.cars.get(activeRun.primaryCarName())?.carAt(
     replayRun && activeRun.t0 !== null ? activeRun.t0 + replayTimeRel : activeRun.latestT,

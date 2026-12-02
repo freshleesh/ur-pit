@@ -65,8 +65,8 @@ select {
 .header {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 14px;
+  gap: 8px;
+  padding: 8px 12px;
   background: linear-gradient(180deg, rgba(17, 24, 41, 0.98), rgba(12, 18, 32, 0.92));
   border-bottom: 1px solid var(--line);
   flex-wrap: wrap;
@@ -76,13 +76,19 @@ select {
 .brand {
   display: flex;
   align-items: center;
-  gap: 9px;
-  min-width: 170px;
+  gap: 8px;
+  min-width: 0;
+  max-width: 215px;
+}
+
+.brand > div {
+  min-width: 0;
 }
 
 .brand img {
-  height: 30px;
+  height: 28px;
   width: auto;
+  flex: none;
   filter: drop-shadow(0 0 8px rgba(143, 168, 255, 0.4));
 }
 
@@ -96,14 +102,17 @@ select {
 }
 
 .brand-title {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 700;
   line-height: 1.15;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .nav-tabs {
   display: flex;
-  gap: 4px;
+  gap: 3px;
   background: var(--bg2);
   padding: 3px;
   border-radius: 10px;
@@ -115,9 +124,9 @@ select {
   border: none;
   color: var(--dim);
   font-weight: 700;
-  font-size: 11.5px;
-  letter-spacing: 0.6px;
-  padding: 6px 12px;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+  padding: 5px 10px;
   border-radius: 7px;
   cursor: pointer;
   transition: 0.15s;
@@ -477,13 +486,26 @@ select {
 }
 
 .dag-columns {
+  position: relative;
   display: flex;
-  gap: 12px;
+  gap: 24px;
   min-width: max-content;
 }
 
+.dag-edges {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 2;
+}
+
 .dag-col {
-  width: 214px;
+  position: relative;
+  z-index: 1;
+  width: 210px;
   background: rgba(17, 24, 41, 0.72);
   border: 1px solid var(--line);
   border-radius: 12px;

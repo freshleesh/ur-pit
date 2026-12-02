@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BoardClient } from '../protocol/clients';
 import type {
   BoardLite,
@@ -26,7 +26,12 @@ function dotClass(h: string): string {
 
 export function ControlBoardView({ board, staticInfo, lite, token, onRefreshStatic, onToast }: ControlBoardViewProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [logLines, setLogLines] = useState<string[]>([]);
+  const dagColsRef = useRef<HTMLDivElement | null>(null);
+  const [edgePaths, setEdgePaths] = useState<
+    { key: string; from: string; to: string; topic: string; d: string; x1: number; y1: number; x2: number; y2: number; live: boolean }[]
+  >([]);
   const [impactModal, setImpactModal] = useState<{
     action: 'start' | 'stop' | 'restart' | 'slot';
     id: string;
@@ -57,6 +62,85 @@ export function ControlBoardView({ board, staticInfo, lite, token, onRefreshStat
       window.clearInterval(timer);
     };
   }, [selectedId, board]);
+
+  const recomputeEdges = useCallback(() => {
+    const container = dagColsRef.current;
+    if (!container || !staticInfo) {
+      setEdgePaths([]);
+      return;
+    }
+    const cRect = container.getBoundingClientRect();
+    const rects = new Map<string, { left: number; right: number; midY: number }>();
+    container.querySelectorAll<HTMLElement>('[data-mod-id]').forEach((el) => {
+      const id = el.dataset.modId;
+      if (!id) return;
+      const r = el.getBoundingClientRect();
+      rects.set(id, {
+        left: r.left - cRect.left,
+        right: r.right - cRect.left,
+        midY: (r.top + r.bottom) / 2 - cRect.top,
+      });
+    });
+
+    const liteMap = new Map(lite?.m.map((m) => [m.id, m]) ?? []);
+    const modMap = new Map(staticInfo.modules.map((m) => [m.id, m]));
+    const next: {
+      key: string;
+      from: string;
+      to: string;
+      topic: string;
+      d: string;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      live: boolean;
+    }[] = [];
+
+    for (const edge of staticInfo.edges) {
+      const a = rects.get(edge.from);
+      const b = rects.get(edge.to);
+      if (!a || !b) continue;
+      const forward = b.left >= a.right - 2;
+      const x1 = forward ? a.right : a.left;
+      const y1 = a.midY;
+      const x2 = forward ? b.left : b.right;
+      const y2 = b.midY;
+      const dx = Math.max(26, Math.abs(x2 - x1) * 0.45);
+      const cx1 = forward ? x1 + dx : x1 - dx;
+      const cx2 = forward ? x2 - dx : x2 + dx;
+      const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${cx1.toFixed(1)} ${y1.toFixed(1)}, ${cx2.toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+
+      const srcMod = modMap.get(edge.from);
+      const srcLite = liteMap.get(edge.from);
+      const provIdx = srcMod ? srcMod.provides.findIndex((p) => p.topic === edge.topic) : -1;
+      const topicHz = provIdx >= 0 && srcLite ? srcLite.pr[provIdx] ?? 0 : 0;
+      const live = topicHz > 0 || srcLite?.h === 'running' || srcLite?.h === 'external';
+
+      next.push({
+        key: `${edge.from}->${edge.to}:${edge.topic}`,
+        from: edge.from,
+        to: edge.to,
+        topic: edge.topic,
+        d,
+        x1,
+        y1,
+        x2,
+        y2,
+        live,
+      });
+    }
+    setEdgePaths(next);
+  }, [staticInfo, lite]);
+
+  useEffect(() => {
+    recomputeEdges();
+    const container = dagColsRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => recomputeEdges());
+    ro.observe(container);
+    return () => ro.disconnect();
+  }, [recomputeEdges]);
 
   if (!staticInfo) {
     return (
@@ -162,7 +246,31 @@ export function ControlBoardView({ board, staticInfo, lite, token, onRefreshStat
       </div>
 
       <div className="dag-scroll">
-        <div className="dag-columns">
+        <div className="dag-columns" ref={dagColsRef}>
+          <svg className="dag-edges" aria-hidden="true">
+            {edgePaths.map((ep) => {
+              const focus = hoveredId ?? selectedId;
+              const hi = focus ? ep.from === focus || ep.to === focus : false;
+              const stroke = ep.live
+                ? hi
+                  ? '#3ee0ff'
+                  : 'rgba(61, 220, 151, 0.52)'
+                : 'rgba(255, 93, 108, 0.45)';
+              return (
+                <g key={ep.key}>
+                  <path
+                    d={ep.d}
+                    fill="none"
+                    stroke={stroke}
+                    strokeWidth={hi ? 2.4 : 1.5}
+                    strokeDasharray={ep.live ? undefined : '5 4'}
+                  />
+                  <circle cx={ep.x1} cy={ep.y1} r={hi ? 3.5 : 2.5} fill={stroke} />
+                  <circle cx={ep.x2} cy={ep.y2} r={hi ? 3.5 : 2.5} fill={stroke} />
+                </g>
+              );
+            })}
+          </svg>
           {orderedLayers.map((layer) => {
             const mods = staticInfo.modules.filter((m) => m.layer === layer.id);
             return (
@@ -177,7 +285,10 @@ export function ControlBoardView({ board, staticInfo, lite, token, onRefreshStat
                   return (
                     <div
                       key={m.id}
+                      data-mod-id={m.id}
                       className={`mod-card h-${health} ${selectedId === m.id ? 'sel' : ''}`}
+                      onMouseEnter={() => setHoveredId(m.id)}
+                      onMouseLeave={() => setHoveredId((prev) => (prev === m.id ? null : prev))}
                       onClick={() => setSelectedId((prev) => (prev === m.id ? null : m.id))}
                     >
                       <div className="mod-head">
