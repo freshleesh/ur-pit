@@ -381,6 +381,10 @@ export class BoardClient {
     });
   }
 
+  getBridgeChannels(): Promise<{ channels: Partial<ChannelConfig> | null }> {
+    return reqJson(this.u('/api/bridge/channels'));
+  }
+
   setBridgeChannels(channels: ChannelConfig, token: string): Promise<{ ok: boolean }> {
     return reqJson(this.u('/api/bridge/channels'), {
       method: 'POST',

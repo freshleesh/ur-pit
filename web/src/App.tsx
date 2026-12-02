@@ -139,7 +139,15 @@ export function App() {
         const st = await board.getStatic();
         if (!alive) return;
         setStaticInfo(st);
-        const initCh = normalizeChannels(st.bridge_channels);
+        let hydratedChannels = st.bridge_channels;
+        try {
+          const chRes = await board.getBridgeChannels();
+          if (chRes.channels) hydratedChannels = chRes.channels;
+        } catch {
+          // /api/bridge/channels optional if board is older
+        }
+        if (!alive) return;
+        const initCh = normalizeChannels(hydratedChannels);
         setChannels(initCh);
         closeLite = board.subscribeLite(
           (nextLite) => {
