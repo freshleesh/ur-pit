@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Every ROS 2 node on the car talks over loopback only: nothing of DDS goes on the WiFi.
+     Use for every node and ros2 CLI on the car: export CYCLONEDDS_URI=file:///path/cyclonedds-local.xml
+     Remote viewers get data through a bridge (see viewer-isolation). Used on UNICORN Racing's cars. -->
+<CycloneDDS xmlns="https://cdds.io/config">
+  <Domain id="any">
+    <General>
+      <Interfaces><NetworkInterface address="127.0.0.1"/></Interfaces>
+      <AllowMulticast>false</AllowMulticast>
+    </General>
+    <Discovery>
+      <ParticipantIndex>auto</ParticipantIndex>
+      <MaxAutoParticipantIndex>200</MaxAutoParticipantIndex>
+      <Peers><Peer address="localhost"/></Peers>
+    </Discovery>
+  </Domain>
+</CycloneDDS>

@@ -17,6 +17,7 @@ pub mod file;
 pub mod legacy;
 mod msg;
 pub mod server;
+pub mod ws;
 
 pub use msg::*;
 

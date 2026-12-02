@@ -1,0 +1,1 @@
+{"SetChannels":{"core":{"enabled":true,"max_hz":50.0},"scan":{"enabled":false,"max_hz":10.0,"max_beams":360},"pointcloud3d":{"enabled":false,"max_hz":5.0,"max_points":4000,"voxel_m":0.05},"overlays":{"enabled":true,"max_hz":10.0},"metrics":{"enabled":true,"max_hz":20.0},"tf":{"enabled":true,"max_hz":5.0},"map":{"enabled":true}}}

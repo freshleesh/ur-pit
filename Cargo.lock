@@ -2269,6 +2269,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ur-pit-cli"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ur-telemetry",
+]
+
+[[package]]
 name = "ur-pitwall"
 version = "0.1.0"
 dependencies = [

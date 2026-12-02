@@ -51,6 +51,15 @@ pub fn run(manifest: manifest::Manifest, topics: Arc<topics::TopicTable>, opt: O
 }
 
 /// Like [`run`], and calls `on_ready` with the board once it exists (the demo feed uses it).
+/// Niceness for the board's own threads (HTTP handlers, sparkline, beacon), from
+/// `UR_PIT_BOARD_NICE` (unset: unchanged). Modules are spawned by the supervisor's own thread and
+/// keep the niceness the board started with.
+pub fn nice_board_thread() {
+    if let Some(n) = std::env::var("UR_PIT_BOARD_NICE").ok().and_then(|v| v.parse::<i32>().ok()) {
+        let _ = supervisor::nice_current_thread(n);
+    }
+}
+
 pub fn run_with(manifest: manifest::Manifest, topics: Arc<topics::TopicTable>, opt: Options,
                 stop: Option<Arc<AtomicBool>>,
                 on_ready: Option<Box<dyn FnOnce(Arc<board::Board>, Arc<AtomicBool>) + Send>>) -> Result<(), String> {
@@ -61,7 +70,7 @@ pub fn run_with(manifest: manifest::Manifest, topics: Arc<topics::TopicTable>, o
     let token_required = !opt.token.is_empty();
     let board = Arc::new(board::Board::new(manifest, topics, opt.token.clone(), commands, opt.bridge_file.clone(), opt.state_dir.clone()));
     let stop = stop.unwrap_or_else(server::install_signal_flag);
-    eprintln!("[control_board] {} on http://{} (commands {})", board.manifest.board, opt.bind,
+    eprintln!("[control_board] {} on http://{} (commands {})", board.manifest().board, opt.bind,
               if commands { "on" } else { "off (read-only)" });
     board.event("info", format!("board up, commands {}", if commands { "on" } else { "off" }));
     {
@@ -69,6 +78,7 @@ pub fn run_with(manifest: manifest::Manifest, topics: Arc<topics::TopicTable>, o
         let t = board.topics.clone();
         let s = stop.clone();
         std::thread::spawn(move || {
+            nice_board_thread();
             while !s.load(Ordering::Relaxed) {
                 t.snapshot(true);
                 std::thread::sleep(std::time::Duration::from_millis(1000));
@@ -82,11 +92,14 @@ pub fn run_with(manifest: manifest::Manifest, topics: Arc<topics::TopicTable>, o
         let port_of = |a: &str| a.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()).unwrap_or(7600);
         let info = serde_json::json!({
             "ur": 1, "car": opt.car_name.clone().unwrap_or_else(|| board.host.clone()),
-            "board": port_of(&opt.bind), "pitwall": 7400, "mode": board.manifest.mode, "name": board.manifest.board,
+            "board": port_of(&opt.bind), "pitwall": 7400, "mode": board.manifest().mode, "name": board.manifest().board,
             "token_required": token_required,
         });
         let s = stop.clone();
-        std::thread::spawn(move || beacon::run(info, port, s));
+        std::thread::spawn(move || {
+            nice_board_thread();
+            beacon::run(info, port, s)
+        });
     }
     if let Some(ids) = &opt.autostart_only {
         board.autostart_ids(ids.clone());

@@ -77,7 +77,8 @@ pub struct ModuleStatus {
 }
 
 pub struct Board {
-    pub manifest: Manifest,
+    /// Replaced as a whole when a slot variant or a variable changes.
+    man: std::sync::RwLock<Arc<Manifest>>,
     pub sup: Supervisor,
     pub topics: Arc<TopicTable>,
     token: String,
@@ -91,6 +92,25 @@ pub struct Board {
     action_sink: Mutex<Option<ActionSink>>,
     /// Last rate sent per topic on the lite stream (hysteresis).
     lite_sent: Mutex<BTreeMap<String, f64>>,
+    /// Telemetry channel configuration for the bridge (DESIGN_V2 §4 `bridge.channels`).
+    channels: Mutex<Value>,
+    /// Topics the ROS side currently subscribes to (it reports them).
+    subscribed: Mutex<BTreeSet<String>>,
+    /// Temporary measurements of non-manifest topics: topic -> until when.
+    probes: Mutex<BTreeMap<String, Instant>>,
+    param_sink: Mutex<Option<Arc<dyn ParamSink>>>,
+    /// First value read per tunable parameter (shown as the default, used by "reset").
+    param_defaults: Mutex<BTreeMap<String, Value>>,
+}
+
+/// Reads and writes ROS 2 parameters (the ROS side installs it; the demo board has none).
+pub trait ParamSink: Send + Sync {
+    fn get(&self, node: &str, param: &str) -> Result<Value, String>;
+    fn set(&self, node: &str, param: &str, value: &Value) -> Result<(), String>;
+    /// Current forward speed of the car [m/s], for the "only when stopped" interlock.
+    fn speed(&self) -> Option<f64> {
+        None
+    }
 }
 
 /// Publishes an action's message (the ROS side installs it).
@@ -142,7 +162,7 @@ impl Board {
         }
         let host = std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).unwrap_or_default();
         Self {
-            manifest,
+            man: std::sync::RwLock::new(Arc::new(manifest)),
             sup: Supervisor::new(state_dir),
             topics,
             token,
@@ -155,7 +175,17 @@ impl Board {
             host,
             action_sink: Mutex::new(None),
             lite_sent: Mutex::new(BTreeMap::new()),
+            channels: Mutex::new(Value::Null),
+            subscribed: Mutex::new(BTreeSet::new()),
+            probes: Mutex::new(BTreeMap::new()),
+            param_sink: Mutex::new(None),
+            param_defaults: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// The current manifest (cheap: an Arc).
+    pub fn manifest(&self) -> Arc<Manifest> {
+        self.man.read().unwrap().clone()
     }
 
     pub fn commands_enabled(&self) -> bool {
@@ -183,24 +213,26 @@ impl Board {
     }
 
     fn layer_index(&self, id: &str) -> usize {
-        let m = self.manifest.module(id);
-        m.and_then(|m| self.manifest.layers.iter().position(|l| l.id == m.layer)).unwrap_or(usize::MAX)
+        let manifest = self.manifest();
+        let m = manifest.module(id);
+        m.and_then(|m| manifest.layers.iter().position(|l| l.id == m.layer)).unwrap_or(usize::MAX)
     }
 
     pub fn statuses(&self, views: &[TopicView]) -> Vec<ModuleStatus> {
+        let manifest = self.manifest();
         self.sup.poll();
         let tv: BTreeMap<&str, &TopicView> = views.iter().map(|v| (v.name.as_str(), v)).collect();
-        let specs: BTreeMap<&str, &TopicSpec> = self.manifest.modules.iter()
+        let specs: BTreeMap<&str, &TopicSpec> = manifest.modules.iter()
             .flat_map(|m| m.provides.iter().map(|p| (p.topic.as_str(), p))).collect();
-        let prov = self.manifest.providers();
-        let motion = self.manifest.motion_module();
+        let prov = manifest.providers();
+        let motion = manifest.motion_module();
         let mut drives: BTreeSet<String> = BTreeSet::new();
         if let Some(mm) = &motion {
             drives.insert(mm.clone());
-            drives.extend(self.manifest.upstream(mm));
+            drives.extend(manifest.upstream(mm));
         }
         let pending = self.pending.lock().unwrap().clone();
-        self.manifest.modules.iter().map(|m| {
+        manifest.modules.iter().map(|m| {
             let ts = |topic: &str, spec: Option<&TopicSpec>| {
                 let v = tv.get(topic).copied();
                 TopicStatus {
@@ -281,29 +313,30 @@ impl Board {
 
     /// What happens if `id` stops (op "stop") or what it needs (op "start").
     pub fn impact(&self, op: &str, id: &str) -> Value {
+        let manifest = self.manifest();
         let views = self.topics.snapshot(false);
         let st = self.statuses(&views);
         let by: BTreeMap<&str, &ModuleStatus> = st.iter().map(|s| (s.id.as_str(), s)).collect();
-        let name = |i: &str| self.manifest.module(i).map(|m| m.name.clone()).unwrap_or_else(|| i.to_string());
+        let name = |i: &str| manifest.module(i).map(|m| m.name.clone()).unwrap_or_else(|| i.to_string());
         match op {
             "stop" => {
-                let lost = self.manifest.impact_of_stopping(&[id]);
+                let lost = manifest.impact_of_stopping(&[id]);
                 let affected: Vec<Value> = lost.iter()
                     .filter(|(m, _)| by.get(m.as_str()).map_or(false, |s| Self::active(s.health)))
                     .map(|(m, topics)| json!({"id": m, "name": name(m), "topics": topics}))
                     .collect();
-                let motion = self.manifest.motion_module();
+                let motion = manifest.motion_module();
                 let stops_car = motion.as_deref() == Some(id)
                     || affected.iter().any(|a| Some(a["id"].as_str().unwrap_or("")) == motion.as_deref());
                 let cascade: Vec<String> = affected.iter()
                     .filter(|a| by.get(a["id"].as_str().unwrap_or("")).map_or(false, |s| s.managed))
                     .map(|a| a["id"].as_str().unwrap_or("").to_string()).collect();
                 json!({"op": "stop", "id": id, "name": name(id), "affected": affected,
-                       "stops_car": stops_car, "motion_topic": self.manifest.motion_topic, "cascade": cascade})
+                       "stops_car": stops_car, "motion_topic": manifest.motion_topic, "cascade": cascade})
             }
             _ => {
-                let m = self.manifest.module(id);
-                let prov = self.manifest.providers();
+                let m = manifest.module(id);
+                let prov = manifest.providers();
                 let missing: Vec<Value> = m.map(|m| m.requires.clone()).unwrap_or_default().iter()
                     .filter(|t| {
                         let p = prov.get(*t);
@@ -315,10 +348,10 @@ impl Board {
                     .map(|t| json!({"topic": t, "provider": prov.get(t), "provider_name": prov.get(t).map(|p| name(p))}))
                     .collect();
                 // Stopped managed modules upstream, root first.
-                let mut chain: Vec<String> = self.manifest.upstream(id).into_iter()
+                let mut chain: Vec<String> = manifest.upstream(id).into_iter()
                     .filter(|u| by.get(u.as_str()).map_or(false, |s| s.managed && !Self::active(s.health)))
                     .collect();
-                chain.sort_by_key(|u| (self.layer_index(u), self.manifest.modules.iter().position(|m| &m.id == u)));
+                chain.sort_by_key(|u| (self.layer_index(u), manifest.modules.iter().position(|m| &m.id == u)));
                 json!({"op": "start", "id": id, "name": name(id), "missing": missing,
                        "chain": chain.iter().map(|c| json!({"id": c, "name": name(c)})).collect::<Vec<_>>()})
             }
@@ -327,10 +360,11 @@ impl Board {
 
     /// Runs a command on a worker thread; progress shows in `pending` and the event log.
     pub fn command(self: &Arc<Self>, id: &str, op: &str, with_deps: bool, cascade: bool) -> Result<(), String> {
+        let manifest = self.manifest();
         if !self.commands {
             return Err("commands are disabled on this board (read-only)".into());
         }
-        let m = self.manifest.module(id).ok_or_else(|| format!("unknown module {id}"))?.clone();
+        let m = manifest.module(id).ok_or_else(|| format!("unknown module {id}"))?.clone();
         if m.launch.is_empty() {
             return Err(format!("{} is external: start and stop it where it runs", m.name));
         }
@@ -376,7 +410,7 @@ impl Board {
         let me = self.clone();
         std::thread::spawn(move || {
             for (mid, o) in plan {
-                let Some(mm) = me.manifest.module(&mid).cloned() else { continue };
+                let Some(mm) = me.manifest().module(&mid).cloned() else { continue };
                 me.pending.lock().unwrap().insert(mid.clone(), format!("{o}ping").replace("startping", "starting"));
                 let r = if o == "start" {
                     let running = me.sup.view(&mid).state == ProcState::Running;
@@ -404,10 +438,11 @@ impl Board {
     }
 
     pub fn action(&self, id: &str) -> Result<(), String> {
+        let manifest = self.manifest();
         if !self.commands {
             return Err("commands are disabled on this board (read-only)".into());
         }
-        let a = self.manifest.actions.iter().find(|a| a.id == id).ok_or_else(|| format!("unknown action {id}"))?;
+        let a = manifest.actions.iter().find(|a| a.id == id).ok_or_else(|| format!("unknown action {id}"))?;
         let g = self.action_sink.lock().unwrap();
         let f = g.as_ref().ok_or("actions need the ROS node (this board has no publisher)")?;
         let dt = std::time::Duration::from_secs_f64(1.0 / a.publish.hz.max(0.1));
@@ -444,14 +479,16 @@ impl Board {
     }
 
     pub fn autostart(self: &Arc<Self>) {
-        let ids: Vec<String> = self.manifest.modules.iter()
+        let manifest = self.manifest();
+        let ids: Vec<String> = manifest.modules.iter()
             .filter(|m| m.autostart && !m.launch.is_empty()).map(|m| m.id.clone()).collect();
         self.autostart_ids(ids);
     }
 
     /// Starts these modules (and nothing else), in layer order; running ones are left alone.
     pub fn autostart_ids(self: &Arc<Self>, ids: Vec<String>) {
-        let mut ids: Vec<String> = ids.into_iter().filter(|i| self.manifest.module(i).is_some_and(|m| !m.launch.is_empty())).collect();
+        let manifest = self.manifest();
+        let mut ids: Vec<String> = ids.into_iter().filter(|i| manifest.module(i).is_some_and(|m| !m.launch.is_empty())).collect();
         ids.sort_by_key(|u| self.layer_index(u));
         let me = self.clone();
         std::thread::spawn(move || {
@@ -465,7 +502,8 @@ impl Board {
     }
 
     pub fn shutdown(&self) {
-        let mut ids: Vec<String> = self.manifest.modules.iter().map(|m| m.id.clone()).collect();
+        let manifest = self.manifest();
+        let mut ids: Vec<String> = manifest.modules.iter().map(|m| m.id.clone()).collect();
         ids.sort_by_key(|u| std::cmp::Reverse(self.layer_index(u)));
         self.sup.stop_all(&ids);
     }
@@ -473,22 +511,23 @@ impl Board {
     /// What does not change while the board runs: modules, layers, edges, actions. A viewer
     /// fetches it once per connection; `lite()` then carries only the live values.
     pub fn static_info(&self) -> Value {
-        let motion = self.manifest.motion_module();
+        let manifest = self.manifest();
+        let motion = manifest.motion_module();
         let mut drives: BTreeSet<String> = BTreeSet::new();
         if let Some(mm) = &motion {
             drives.insert(mm.clone());
-            drives.extend(self.manifest.upstream(mm));
+            drives.extend(manifest.upstream(mm));
         }
-        let modules: Vec<Value> = self.manifest.modules.iter().map(|m| json!({
+        let modules: Vec<Value> = manifest.modules.iter().map(|m| json!({
             "id": m.id, "name": m.name, "layer": m.layer, "description": m.description, "nodes": m.nodes,
             "managed": !m.launch.is_empty(), "drives_car": drives.contains(&m.id),
             "provides": m.provides, "requires": m.requires,
         })).collect();
-        let edges: Vec<Value> = self.manifest.edges().iter().map(|(p, c, t)| json!({"from": p, "to": c, "topic": t})).collect();
+        let edges: Vec<Value> = manifest.edges().iter().map(|(p, c, t)| json!({"from": p, "to": c, "topic": t})).collect();
         json!({
-            "board": self.manifest.board, "mode": self.manifest.mode, "host": self.host,
-            "motion_topic": self.manifest.motion_topic, "layers": self.manifest.layers,
-            "modules": modules, "edges": edges, "actions": self.manifest.actions, "links": self.manifest.links,
+            "board": manifest.board, "mode": manifest.mode, "host": self.host,
+            "motion_topic": manifest.motion_topic, "layers": manifest.layers,
+            "modules": modules, "edges": edges, "actions": manifest.actions, "links": manifest.links,
             "commands": self.commands, "token_required": !self.token.is_empty(),
         })
     }
@@ -529,16 +568,26 @@ impl Board {
         drop(sent);
         let full = self.state(false);
         let ev = self.events.lock().unwrap();
-        json!({"m": mods, "mo": {"ok": full["motion"]["live"], "fl": full["motion"]["commands_flowing"], "br": full["motion"]["broken"], "hold": full["motion"]["holding"]},
-               "ev": ev.len(), "last": ev.last().map(|e| e["text"].clone())})
+        let man = self.manifest();
+        let mut out = json!({"m": mods, "mo": {"ok": full["motion"]["live"], "fl": full["motion"]["commands_flowing"], "br": full["motion"]["broken"], "hold": full["motion"]["holding"]},
+               "ev": ev.len(), "last": ev.last().map(|e| e["text"].clone())});
+        // v2, additive: active slot variants and the current vars (only when the manifest has them).
+        if !man.slots.is_empty() {
+            out["slots"] = json!(man.slots.iter().map(|s| (s.id.clone(), s.active.clone())).collect::<BTreeMap<_, _>>());
+        }
+        if !man.vars.is_empty() {
+            out["vars"] = json!(man.vars);
+        }
+        out
     }
 
     /// Full state for the UI.
     pub fn state(&self, push_history: bool) -> Value {
+        let manifest = self.manifest();
         let views = self.topics.snapshot(push_history);
         let st = self.statuses(&views);
         let by: BTreeMap<&str, &ModuleStatus> = st.iter().map(|s| (s.id.as_str(), s)).collect();
-        let edges: Vec<Value> = self.manifest.edges().iter().map(|(p, c, t)| {
+        let edges: Vec<Value> = manifest.edges().iter().map(|(p, c, t)| {
             let live = by.get(p.as_str()).and_then(|s| s.provides.iter().find(|x| &x.topic == t))
                 .map_or(false, |x| alive(x.health));
             let hz = by.get(p.as_str()).and_then(|s| s.provides.iter().find(|x| &x.topic == t)).map_or(0.0, |x| x.hz);
@@ -548,10 +597,10 @@ impl Board {
         let topics: Vec<Value> = views.iter().map(|v| json!({
             "name": v.name, "type": v.ty, "hz": v.hz, "bps": v.bps, "msg_bytes": v.msg_bytes,
             "age_s": v.age_s, "selected": sel.contains(&v.name), "history": v.history,
-            "provider": self.manifest.providers().get(&v.name),
+            "provider": manifest.providers().get(&v.name),
         })).collect();
         let bridge_bps: f64 = views.iter().filter(|v| sel.contains(&v.name)).map(|v| v.bps).sum();
-        let motion = self.manifest.motion_module();
+        let motion = manifest.motion_module();
         // The drive chain is healthy when every module on it (the command module and everything
         // upstream) runs with all its inputs. The command topic alone says little: a fail-closed
         // gate keeps publishing zeros, and a controller that lost its pose may keep publishing
@@ -566,25 +615,418 @@ impl Board {
         let holding = motion.as_deref().and_then(|m| by.get(m))
             .is_some_and(|s| matches!(s.health, Health::Blocked));
         let flowing = motion.as_deref().and_then(|m| by.get(m)).map_or(false, |s| {
-            s.provides.iter().any(|t| Some(&t.topic) == self.manifest.motion_topic.as_ref() && t.health == TopicHealth::Live)
+            s.provides.iter().any(|t| Some(&t.topic) == manifest.motion_topic.as_ref() && t.health == TopicHealth::Live)
         });
         json!({
-            "board": self.manifest.board,
-            "mode": self.manifest.mode,
+            "board": manifest.board,
+            "mode": manifest.mode,
             "host": self.host,
             "uptime_s": self.t0.elapsed().as_secs_f64(),
             "commands": self.commands,
             "token_required": !self.token.is_empty(),
-            "layers": self.manifest.layers,
+            "layers": manifest.layers,
             "modules": st,
             "edges": edges,
             "topics": topics,
             "bridge": {"selected": sel, "bps": bridge_bps},
-            "motion": {"topic": self.manifest.motion_topic, "module": motion, "live": motion_ok,
+            "motion": {"topic": manifest.motion_topic, "module": motion, "live": motion_ok,
                        "commands_flowing": flowing, "broken": broken, "holding": holding},
             "events": self.events.lock().unwrap().clone(),
-            "actions": self.manifest.actions,
-            "links": self.manifest.links,
+            "actions": manifest.actions,
+            "links": manifest.links,
         })
+    }
+
+    // ---------------- ur-pit v2 control plane (DESIGN_V2 §6) ----------------
+
+    /// Records a Tier 1/2 operation in the event log and, when the manifest names an
+    /// `events_topic` and a publisher is installed, on that topic as one JSON line (so the
+    /// telemetry recorder keeps it in the run's timeline).
+    pub fn audit(&self, kind: &str, detail: Value) {
+        let line = json!({"kind": kind, "t_board": self.t0.elapsed().as_secs_f64(), "detail": detail});
+        self.event("audit", line.to_string());
+        let manifest = self.manifest();
+        if let (Some(topic), Some(f)) = (manifest.events_topic.as_ref(), self.action_sink.lock().unwrap().as_ref()) {
+            let spec = PublishSpec {
+                topic: topic.clone(),
+                ty: "std_msgs/msg/String".into(),
+                msg: json!({"data": line.to_string()}),
+                times: 1,
+                hz: 10.0,
+                stop_msg: None,
+                stop_times: 0,
+            };
+            let _ = f(&spec);
+        }
+    }
+
+    /// Swaps a slot to another variant: the running variant is stopped, the manifest rebuilt,
+    /// and the new variant started (with its inputs) if the old one was running.
+    pub fn select_slot(self: &Arc<Self>, slot: &str, variant: &str) -> Result<Value, String> {
+        if !self.commands {
+            return Err("commands are disabled on this board (read-only)".into());
+        }
+        let cur = self.manifest();
+        let s = cur.slots.iter().find(|s| s.id == slot).ok_or_else(|| format!("unknown slot {slot}"))?;
+        if s.active == variant {
+            return Ok(json!({"ok": true, "changed": false}));
+        }
+        let next = cur.rebuild(None, Some((slot, variant)))?;
+        if self.pending.lock().unwrap().contains_key(slot) {
+            return Err(format!("{slot} is busy"));
+        }
+        let was_running = self.sup.view(slot).state == ProcState::Running;
+        let from = s.active.clone();
+        if was_running {
+            self.sup.stop(slot)?;
+        }
+        *self.man.write().unwrap() = Arc::new(next);
+        self.audit("slot", json!({"slot": slot, "from": from, "to": variant, "restarted": was_running}));
+        if was_running {
+            self.command(slot, "start", true, false)?;
+        }
+        Ok(json!({"ok": true, "changed": true, "restarted": was_running}))
+    }
+
+    /// Changes manifest variables. Modules whose expanded launch command changes are listed as
+    /// `affected`; with `restart_affected` the running ones among them are restarted.
+    pub fn set_vars(self: &Arc<Self>, vars: &BTreeMap<String, String>, restart_affected: bool) -> Result<Value, String> {
+        if !self.commands {
+            return Err("commands are disabled on this board (read-only)".into());
+        }
+        let cur = self.manifest();
+        let next = cur.rebuild(Some(vars), None)?;
+        let affected: Vec<String> = next
+            .modules
+            .iter()
+            .filter(|m| cur.module(&m.id).map_or(true, |o| o.launch != m.launch))
+            .map(|m| m.id.clone())
+            .collect();
+        *self.man.write().unwrap() = Arc::new(next);
+        let mut restarted = Vec::new();
+        if restart_affected {
+            for id in &affected {
+                if self.sup.view(id).state == ProcState::Running {
+                    self.command(id, "restart", false, false)?;
+                    restarted.push(id.clone());
+                }
+            }
+        }
+        self.audit("vars", json!({"vars": vars, "affected": affected, "restarted": restarted}));
+        Ok(json!({"ok": true, "affected": affected, "restarted": restarted}))
+    }
+
+    /// Emergency stop: (1) stop the module that publishes the motion command, then the modules
+    /// that feed it (controller, planner) outside the first layer (sensors stay up); (2) publish a
+    /// zero command on the motion topic for 0.5 s; (3) audit. Synchronous: returns when done.
+    /// Order matters: a running drive gate republishes on the motion topic at its own rate, so
+    /// zeros published while it runs would be overwritten.
+    pub fn estop(&self) -> Result<Value, String> {
+        let manifest = self.manifest();
+        let motion = manifest.motion_module();
+        let mut stopped = Vec::new();
+        let mut errors = Vec::new();
+        if let Some(mm) = &motion {
+            let mut order = vec![mm.clone()];
+            let first_layer = manifest.layers.iter().find(|l| !l.aside).map(|l| l.id.clone());
+            if let Some(m) = manifest.module(mm) {
+                let prov = manifest.providers();
+                for r in &m.requires {
+                    if let Some(p) = prov.get(r) {
+                        let in_sources = manifest.module(p).map(|x| Some(&x.layer) == first_layer.as_ref()).unwrap_or(true);
+                        if !in_sources && !order.contains(p) {
+                            order.push(p.clone());
+                        }
+                    }
+                }
+            }
+            for id in order {
+                let m = manifest.module(&id);
+                if m.is_some_and(|m| !m.launch.is_empty()) && self.sup.view(&id).state == ProcState::Running {
+                    match self.sup.stop(&id) {
+                        Ok(()) => stopped.push(id),
+                        Err(e) => errors.push(e),
+                    }
+                }
+            }
+        }
+        let mut zeros_sent = 0u32;
+        if let Some(topic) = &manifest.motion_topic {
+            let ty = manifest.modules.iter().flat_map(|m| m.provides.iter()).find(|p| &p.topic == topic).map(|p| p.ty.clone());
+            if let (Some(ty), Some(f)) = (ty, self.action_sink.lock().unwrap().as_ref()) {
+                // An empty message: every field zero (speed, steering, ...).
+                let spec = PublishSpec { topic: topic.clone(), ty, msg: json!({}), times: 1, hz: 50.0, stop_msg: None, stop_times: 0 };
+                for _ in 0..25 {
+                    if f(&spec).is_ok() {
+                        zeros_sent += 1;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
+        let r = json!({"ok": errors.is_empty(), "stopped": &stopped, "zeros_sent": zeros_sent, "errors": errors});
+        self.event("error", format!("E-STOP: stopped {}, {} zero commands", if stopped.is_empty() { "nothing".to_string() } else { stopped.join(", ") }, zeros_sent));
+        self.audit("estop", r.clone());
+        Ok(r)
+    }
+
+    /// One JSON for an agent or a CLI: what runs, what is wrong and why (DESIGN_V2 §7.2).
+    pub fn snapshot(&self) -> Value {
+        let manifest = self.manifest();
+        let st = self.state(false);
+        let modules = st["modules"].as_array().cloned().unwrap_or_default();
+        let unhealthy: Vec<Value> = modules
+            .iter()
+            .filter(|m| matches!(m["health"].as_str(), Some("failed" | "blocked" | "degraded" | "offline")))
+            .map(|m| {
+                let id = m["id"].as_str().unwrap_or("");
+                let missing: Vec<&Value> = m["requires"].as_array().map(|r| r.iter().filter(|t| t["health"] != "live").map(|t| &t["topic"]).collect()).unwrap_or_default();
+                let slow: Vec<&Value> = m["provides"].as_array().map(|r| r.iter().filter(|t| t["health"] != "live").map(|t| &t["topic"]).collect()).unwrap_or_default();
+                json!({"id": id, "name": m["name"], "health": m["health"], "missing_inputs": missing,
+                       "outputs_not_live": slow, "log_tail": self.sup.log(id, 30)})
+            })
+            .collect();
+        let running: Vec<&Value> = modules.iter().filter(|m| m["proc"]["state"] == "running").map(|m| &m["id"]).collect();
+        let events = self.events.lock().unwrap();
+        let recent: Vec<Value> = events.iter().rev().take(20).cloned().collect();
+        json!({
+            "board": manifest.board,
+            "mode": manifest.mode,
+            "uptime_s": self.t0.elapsed().as_secs_f64(),
+            "drive_chain": st["motion"],
+            "slots": manifest.slots.iter().map(|s| json!({"id": s.id, "active": s.active,
+                "variants": s.variants.iter().map(|v| &v.id).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+            "vars": manifest.vars,
+            "running": running,
+            "unhealthy": unhealthy,
+            "recent_events": recent,
+        })
+    }
+
+    /// Additive v2 fields for /api/static (DESIGN_V2 §6.1, Q3).
+    pub fn static_v2(&self) -> Value {
+        let manifest = self.manifest();
+        let ws_port = manifest.bridge.as_ref().and_then(|b| b["ws_port"].as_u64()).unwrap_or(7400);
+        json!({
+            "slots": manifest.slots,
+            "vars": manifest.vars,
+            "tunable_params": manifest.tunable_params,
+            "ws_port": ws_port,
+            "watch_mode": manifest.watch_mode,
+            "bridge_channels": manifest.bridge.as_ref().map(|b| b["channels"].clone()),
+        })
+    }
+
+    // ---------------- maps, recordings, topics, channels, params (DESIGN_V2 §6.1) ----------------
+
+    /// Maps under `maps_dir`: one folder per map, with its racelines and OT sector files.
+    pub fn maps(&self) -> Value {
+        let manifest = self.manifest();
+        let dir = manifest.maps_dir.clone().unwrap_or_default();
+        let mut maps = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            let mut dirs: Vec<_> = rd.flatten().filter(|e| e.path().is_dir()).collect();
+            dirs.sort_by_key(|e| e.file_name());
+            for e in dirs {
+                let name = e.file_name().to_string_lossy().to_string();
+                let mut racelines = Vec::new();
+                let mut ot = Vec::new();
+                if let Ok(files) = std::fs::read_dir(e.path()) {
+                    let mut fs: Vec<String> = files.flatten().map(|f| f.file_name().to_string_lossy().to_string()).collect();
+                    fs.sort();
+                    for f in fs {
+                        let l = f.to_lowercase();
+                        if l.contains("ot_sector") && (l.ends_with(".yaml") || l.ends_with(".yml")) {
+                            ot.push(format!("{name}/{f}"));
+                        } else if (l.contains("waypoint") || l.contains("raceline")) && (l.ends_with(".json") || l.ends_with(".csv")) {
+                            racelines.push(format!("{name}/{f}"));
+                        }
+                    }
+                }
+                maps.push(json!({"name": name, "racelines": racelines, "ot_sectors": ot}));
+            }
+        }
+        json!({"maps_dir": dir, "maps": maps, "vars": manifest.vars})
+    }
+
+    /// Folder of the car-side recordings.
+    pub fn recordings_dir(&self) -> Option<std::path::PathBuf> {
+        self.manifest().recordings_dir.as_ref().map(std::path::PathBuf::from)
+    }
+
+    pub fn recordings(&self) -> Value {
+        let mut out = Vec::new();
+        if let Some(d) = self.recordings_dir() {
+            if let Ok(rd) = std::fs::read_dir(d) {
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if !name.ends_with(".urtel") {
+                        continue;
+                    }
+                    let md = e.metadata().ok();
+                    let mtime = md.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+                    out.push(json!({"name": name, "size_bytes": md.map(|m| m.len()).unwrap_or(0), "mtime_s": mtime}));
+                }
+            }
+        }
+        out.sort_by(|a, b| b["mtime_s"].as_f64().partial_cmp(&a["mtime_s"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
+        json!({"recordings": out})
+    }
+
+    /// The ROS side reports the topics it subscribes to (so the UI can show what costs CPU).
+    pub fn set_subscribed(&self, topics: impl IntoIterator<Item = String>) {
+        *self.subscribed.lock().unwrap() = topics.into_iter().collect();
+    }
+
+    /// Topics the ROS side should measure now: the watched manifest topics (all topics in
+    /// watch mode `all`) plus running probes. The ROS side subscribes / unsubscribes to match.
+    pub fn wanted_topics(&self) -> (bool, Vec<(String, String, bool)>) {
+        let manifest = self.manifest();
+        let mut w: Vec<(String, String, bool)> = manifest.watched().iter().map(|t| (t.topic.clone(), t.ty.clone(), t.latched)).collect();
+        let now = Instant::now();
+        let mut pr = self.probes.lock().unwrap();
+        pr.retain(|_, until| *until > now);
+        let views = self.topics.snapshot(false);
+        for t in pr.keys() {
+            if !w.iter().any(|x| &x.0 == t) {
+                let ty = views.iter().find(|v| &v.name == t).map(|v| v.ty.clone()).unwrap_or_default();
+                w.push((t.clone(), ty, false));
+            }
+        }
+        (manifest.watch_mode == crate::manifest::WatchMode::All, w)
+    }
+
+    pub fn topics_info(&self) -> Value {
+        let manifest = self.manifest();
+        let declared: BTreeSet<String> = manifest.modules.iter().flat_map(|m| m.provides.iter().map(|p| p.topic.clone())).collect();
+        let sub = self.subscribed.lock().unwrap().clone();
+        let topics: Vec<Value> = self.topics.snapshot(false).into_iter().map(|v| json!({
+            "name": v.name, "type": v.ty, "in_manifest": declared.contains(&v.name),
+            "subscribed": sub.contains(&v.name), "hz": v.hz, "bps": v.bps, "msg_bytes": v.msg_bytes, "age_s": v.age_s,
+        })).collect();
+        json!({"watch_mode": manifest.watch_mode, "topics": topics})
+    }
+
+    /// Measures a topic for `duration_s` (1-10 s): asks the ROS side to subscribe, waits, and
+    /// returns what it saw. The subscription ends by itself.
+    pub fn probe(&self, topic: &str, duration_s: f64) -> Value {
+        let d = duration_s.clamp(1.0, 10.0);
+        self.probes.lock().unwrap().insert(topic.to_string(), Instant::now() + std::time::Duration::from_secs_f64(d + 1.0));
+        std::thread::sleep(std::time::Duration::from_secs_f64(d));
+        let entry = self.topics_info()["topics"].as_array().and_then(|a| a.iter().find(|t| t["name"] == topic).cloned());
+        json!({"ok": true, "entry": entry})
+    }
+
+    pub fn channels(&self) -> Value {
+        let c = self.channels.lock().unwrap().clone();
+        if c.is_null() {
+            self.manifest().bridge.as_ref().map(|b| b["channels"].clone()).unwrap_or(Value::Null)
+        } else {
+            c
+        }
+    }
+
+    /// Stores the channel choice and writes it to `<state_dir>/bridge_channels.json`, which the
+    /// bridge reads (it unsubscribes the ROS topics of channels that are off).
+    pub fn set_channels(&self, ch: Value) -> Result<(), String> {
+        if !ch.is_object() {
+            return Err("channels must be an object".into());
+        }
+        let path = self.sup.dir().join("bridge_channels.json");
+        std::fs::write(&path, serde_json::to_string_pretty(&ch).unwrap_or_default()).map_err(|e| format!("{}: {e}", path.display()))?;
+        *self.channels.lock().unwrap() = ch.clone();
+        self.audit("channels", ch);
+        Ok(())
+    }
+
+    pub fn set_param_sink(&self, s: Arc<dyn ParamSink>) {
+        *self.param_sink.lock().unwrap() = Some(s);
+    }
+
+    /// Tunable parameters with their current value and default (first value read).
+    pub fn params(&self) -> Value {
+        let manifest = self.manifest();
+        let sink = self.param_sink.lock().unwrap().clone();
+        let mut defaults = self.param_defaults.lock().unwrap();
+        let list: Vec<Value> = manifest.tunable_params.iter().map(|p| {
+            let mut v = serde_json::to_value(p).unwrap_or(json!({}));
+            let cur = sink.as_ref().map(|s| s.get(&p.node, &p.param));
+            match cur {
+                Some(Ok(x)) => {
+                    defaults.entry(p.id.clone()).or_insert_with(|| x.clone());
+                    v["value"] = x;
+                }
+                Some(Err(e)) => {
+                    v["value"] = Value::Null;
+                    v["error"] = json!(e);
+                }
+                None => {
+                    v["value"] = Value::Null;
+                    v["error"] = json!("parameters need the ROS node");
+                }
+            }
+            v["default"] = defaults.get(&p.id).cloned().unwrap_or(Value::Null);
+            v
+        }).collect();
+        json!({"params": list})
+    }
+
+    /// Validates bounds and the motion interlock, then sets each parameter. All or nothing is
+    /// not possible over ROS; the reply lists what was set.
+    pub fn set_params(&self, updates: &[(String, Value)]) -> Result<Value, String> {
+        if !self.commands {
+            return Err("commands are disabled on this board (read-only)".into());
+        }
+        let manifest = self.manifest();
+        let sink = self.param_sink.lock().unwrap().clone().ok_or("parameters need the ROS node")?;
+        let moving = sink.speed().is_some_and(|v| v.abs() > 0.05);
+        let mut checked = Vec::new();
+        for (id, val) in updates {
+            let p = manifest.tunable_params.iter().find(|p| &p.id == id).ok_or_else(|| format!("unknown parameter {id}"))?;
+            if moving && !p.allow_while_moving {
+                return Err(format!("{id} can only change while the car is stopped"));
+            }
+            let val = match p.ty.as_str() {
+                "bool" => json!(val.as_bool().ok_or_else(|| format!("{id}: expected true/false"))?),
+                "int" => json!(val.as_f64().ok_or_else(|| format!("{id}: expected a number"))?.round() as i64),
+                _ => json!(val.as_f64().ok_or_else(|| format!("{id}: expected a number"))?),
+            };
+            if let Some(x) = val.as_f64() {
+                if p.min.is_some_and(|m| x < m) || p.max.is_some_and(|m| x > m) {
+                    return Err(format!("{id} = {x} is outside [{}, {}]", p.min.map_or("-inf".into(), |m| m.to_string()), p.max.map_or("inf".into(), |m| m.to_string())));
+                }
+            }
+            checked.push((p.clone(), val));
+        }
+        let mut done = Vec::new();
+        for (p, val) in checked {
+            {
+                let mut d = self.param_defaults.lock().unwrap();
+                if !d.contains_key(&p.id) {
+                    if let Ok(old) = sink.get(&p.node, &p.param) {
+                        d.insert(p.id.clone(), old);
+                    }
+                }
+            }
+            sink.set(&p.node, &p.param, &val).map_err(|e| format!("{}: {e}", p.id))?;
+            done.push(json!({"id": p.id, "value": val}));
+        }
+        self.audit("param", json!({"set": done}));
+        Ok(json!({"ok": true, "params": self.params()["params"]}))
+    }
+
+    /// Writes the current parameter values to `<state_dir>/params_preset.yaml`.
+    pub fn save_params(&self) -> Result<Value, String> {
+        let p = self.params();
+        let mut out = String::from("# ur-pit tunable parameters (POST /api/params/save)\n");
+        for x in p["params"].as_array().cloned().unwrap_or_default() {
+            if !x["value"].is_null() {
+                out.push_str(&format!("{}: {}  # {}.{}\n", x["id"].as_str().unwrap_or(""), x["value"], x["node"].as_str().unwrap_or(""), x["param"].as_str().unwrap_or("")));
+            }
+        }
+        let path = self.sup.dir().join("params_preset.yaml");
+        std::fs::write(&path, out).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.audit("params_save", json!({"path": path}));
+        Ok(json!({"ok": true, "path": path}))
     }
 }

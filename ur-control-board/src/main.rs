@@ -76,13 +76,12 @@ fn main() {
     let mut on_ready: Option<Box<dyn FnOnce(Arc<Board>, Arc<AtomicBool>) + Send>> = None;
     if demo {
         for md in &mut m.modules {
-            if !md.launch.is_empty() {
-                md.launch = vec!["sleep".into(), "1000000".into()];
-                md.grace_s = md.grace_s.min(4.0);
-            }
+            md.grace_s = md.grace_s.min(4.0);
         }
+        m.set_placeholder(vec!["sleep".into(), "1000000".into()]);
         let t2 = topics.clone();
         on_ready = Some(Box::new(move |b, stop| {
+            b.set_param_sink(Arc::new(DemoParams(std::sync::Mutex::new(BTreeMap::new()))));
             std::thread::spawn(move || demo_feed(b, t2, stop));
         }));
     }
@@ -98,9 +97,22 @@ fn main() {
     }
 }
 
+/// Parameters kept in memory, starting in the middle of their range (for testing the TUNE view).
+struct DemoParams(std::sync::Mutex<BTreeMap<String, serde_json::Value>>);
+
+impl ur_control_board::board::ParamSink for DemoParams {
+    fn get(&self, node: &str, param: &str) -> Result<serde_json::Value, String> {
+        let k = format!("{node}/{param}");
+        Ok(self.0.lock().unwrap().get(&k).cloned().unwrap_or(serde_json::json!(0.5)))
+    }
+    fn set(&self, node: &str, param: &str, value: &serde_json::Value) -> Result<(), String> {
+        self.0.lock().unwrap().insert(format!("{node}/{param}"), value.clone());
+        Ok(())
+    }
+}
+
 /// Publishes a module's topics while its placeholder process runs and its inputs are alive.
 fn demo_feed(b: Arc<Board>, topics: Arc<TopicTable>, stop: Arc<AtomicBool>) {
-    let m = b.manifest.clone();
     let tick = Duration::from_millis(5);
     let mut next: BTreeMap<String, Instant> = BTreeMap::new();
     let mut latched_done: BTreeMap<String, bool> = BTreeMap::new();
@@ -108,6 +120,9 @@ fn demo_feed(b: Arc<Board>, topics: Arc<TopicTable>, stop: Arc<AtomicBool>) {
     let mut seed: u64 = 0x2545F4914F6CDD1D;
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
+        // The manifest can change (slot swap, vars): read it every tick.
+        let m = b.manifest();
+        b.set_subscribed(b.wanted_topics().1.into_iter().map(|t| t.0));
         for md in &m.modules {
             let running = md.launch.is_empty() || b.sup.view(&md.id).state == ProcState::Running;
             let inputs = md.requires.iter().all(|t| last_seen.get(t).map_or(false, |s| now.duration_since(*s) < Duration::from_millis(1200)));

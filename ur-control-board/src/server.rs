@@ -36,6 +36,7 @@ pub fn serve(board: Arc<Board>, bind: &str, stop: Arc<AtomicBool>) -> std::io::R
                 let b = board.clone();
                 let st = stop.clone();
                 std::thread::spawn(move || {
+                    crate::nice_board_thread();
                     let _ = s.set_nonblocking(false);
                     let _ = handle(s, &b, &st);
                 });
@@ -52,6 +53,8 @@ struct Req {
     path: String,
     query: Vec<(String, String)>,
     body: Vec<u8>,
+    /// The browser accepts gzip (`Accept-Encoding`).
+    gzip: bool,
 }
 
 fn read_req(s: &mut TcpStream) -> std::io::Result<Option<Req>> {
@@ -65,6 +68,7 @@ fn read_req(s: &mut TcpStream) -> std::io::Result<Option<Req>> {
     let method = it.next().unwrap_or("").to_string();
     let target = it.next().unwrap_or("/").to_string();
     let mut len = 0usize;
+    let mut gzip = false;
     loop {
         let mut h = String::new();
         if r.read_line(&mut h)? == 0 || h == "\r\n" || h == "\n" {
@@ -73,6 +77,8 @@ fn read_req(s: &mut TcpStream) -> std::io::Result<Option<Req>> {
         if let Some((k, v)) = h.split_once(':') {
             if k.trim().eq_ignore_ascii_case("content-length") {
                 len = v.trim().parse().unwrap_or(0).min(1 << 20);
+            } else if k.trim().eq_ignore_ascii_case("accept-encoding") {
+                gzip = v.contains("gzip");
             }
         }
     }
@@ -83,7 +89,7 @@ fn read_req(s: &mut TcpStream) -> std::io::Result<Option<Req>> {
         let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
         (k.to_string(), v.to_string())
     }).collect();
-    Ok(Some(Req { method, path: path.to_string(), query, body }))
+    Ok(Some(Req { method, path: path.to_string(), query, body, gzip }))
 }
 
 fn respond(s: &mut TcpStream, code: u16, ctype: &str, body: &[u8]) -> std::io::Result<()> {
@@ -92,20 +98,150 @@ fn respond(s: &mut TcpStream, code: u16, ctype: &str, body: &[u8]) -> std::io::R
     s.write_all(body)
 }
 
+/// The built web viewer (`web/dist`), when `UR_PIT_WEB_DIR` names it. Without it the board serves
+/// its own single-page UI.
+fn web_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("UR_PIT_WEB_DIR").map(std::path::PathBuf::from).filter(|p| p.join("index.html").is_file())
+}
+
+fn mime(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" | "webmanifest" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "ico" => "image/x-icon",
+        "wasm" => "application/wasm",
+        "woff2" => "font/woff2",
+        "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Serves a file of the web build. Hashed files under `assets/` are cached for good; a
+/// precompressed `<file>.gz` is sent when the browser accepts gzip. Unknown paths that are not
+/// files get `index.html` (client-side routes). `None` when the path escapes the folder.
+fn serve_web(s: &mut TcpStream, dir: &std::path::Path, path: &str, gzip: bool) -> Option<std::io::Result<()>> {
+    let rel = path.trim_start_matches('/');
+    if rel.split('/').any(|c| c == ".." || c.starts_with('.')) {
+        return None;
+    }
+    let mut file = dir.join(if rel.is_empty() { "index.html" } else { rel });
+    if !file.is_file() {
+        file = dir.join("index.html");
+    }
+    let name = file.to_string_lossy().to_string();
+    let cache = if rel.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+    let gz = std::path::PathBuf::from(format!("{name}.gz"));
+    let (body, enc) = if gzip && gz.is_file() {
+        (std::fs::read(&gz).ok()?, Some("gzip"))
+    } else {
+        (std::fs::read(&file).ok()?, None)
+    };
+    Some((|| {
+        write!(s, "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {cache}\r\n{}Connection: close\r\n\r\n",
+               mime(&name), body.len(), enc.map_or(String::new(), |e| format!("Content-Encoding: {e}\r\nVary: Accept-Encoding\r\n")))?;
+        s.write_all(&body)
+    })())
+}
+
 fn json_resp(s: &mut TcpStream, code: u16, v: &Value) -> std::io::Result<()> {
     respond(s, code, "application/json", v.to_string().as_bytes())
+}
+
+/// How the browser reached the board (DESIGN_V2 §2): `LOCAL` (same computer), `HOTSPOT` (the
+/// car's own WiFi, NetworkManager's shared network 10.42.0.0/24) or `LAN` (a router).
+fn link_kind(s: &TcpStream) -> &'static str {
+    let peer = s.peer_addr().map(|a| a.ip());
+    let local = s.local_addr().map(|a| a.ip());
+    match (peer, local) {
+        (Ok(p), _) if p.is_loopback() => "LOCAL",
+        (_, Ok(std::net::IpAddr::V4(l))) if l.octets()[..3] == [10, 42, 0] => "HOTSPOT",
+        _ => "LAN",
+    }
 }
 
 fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Result<()> {
     let Some(req) = read_req(&mut s)? else { return Ok(()) };
     let q = |k: &str| req.query.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone());
     let parts: Vec<&str> = req.path.trim_matches('/').split('/').collect();
+    let token_ok = |body: &Value| b.check_token(body["token"].as_str().unwrap_or(""));
     match (req.method.as_str(), parts.as_slice()) {
+        ("GET", p) if p.first() != Some(&"api") && web_dir().is_some() => {
+            let dir = web_dir().unwrap();
+            match serve_web(&mut s, &dir, &req.path, req.gzip) {
+                Some(r) => r,
+                None => respond(&mut s, 404, "text/plain", b"not found"),
+            }
+        }
         ("GET", [""]) | ("GET", ["index.html"]) => respond(&mut s, 200, "text/html; charset=utf-8", PAGE.as_bytes()),
+        ("GET", ["api", "maps"]) => json_resp(&mut s, 200, &b.maps()),
+        ("GET", ["api", "recordings"]) => json_resp(&mut s, 200, &b.recordings()),
+        ("GET", ["api", "recordings", name]) => {
+            let bad = name.contains("..") || name.contains('/') || name.starts_with('.') || !name.ends_with(".urtel");
+            match (bad, b.recordings_dir()) {
+                (false, Some(d)) => match std::fs::read(d.join(name)) {
+                    Ok(bytes) => {
+                        write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"{name}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len())?;
+                        s.write_all(&bytes)
+                    }
+                    Err(_) => json_resp(&mut s, 404, &json!({"ok": false, "error": "no such recording"})),
+                },
+                _ => json_resp(&mut s, 400, &json!({"ok": false, "error": "bad recording name"})),
+            }
+        }
+        ("GET", ["api", "topics"]) => json_resp(&mut s, 200, &b.topics_info()),
+        ("POST", ["api", "topics", "probe"]) => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            if !token_ok(&body) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
+            }
+            let topic = body["topic"].as_str().unwrap_or("").to_string();
+            if !topic.starts_with('/') {
+                return json_resp(&mut s, 400, &json!({"ok": false, "error": "topic must start with /"}));
+            }
+            json_resp(&mut s, 200, &b.probe(&topic, body["duration_s"].as_f64().unwrap_or(2.0)))
+        }
+        ("GET", ["api", "bridge", "channels"]) => json_resp(&mut s, 200, &json!({"channels": b.channels()})),
+        ("POST", ["api", "bridge", "channels"]) => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            if !token_ok(&body) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
+            }
+            match b.set_channels(body["channels"].clone()) {
+                Ok(()) => json_resp(&mut s, 200, &json!({"ok": true})),
+                Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("GET", ["api", "params"]) => json_resp(&mut s, 200, &b.params()),
+        ("POST", ["api", "params"]) => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            if !token_ok(&body) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
+            }
+            let ups: Vec<(String, Value)> = body["updates"].as_array().cloned().unwrap_or_default().iter()
+                .map(|u| (u["id"].as_str().unwrap_or("").to_string(), u["value"].clone())).collect();
+            match b.set_params(&ups) {
+                Ok(v) => json_resp(&mut s, 200, &v),
+                Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", ["api", "params", "save"]) => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            if !token_ok(&body) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
+            }
+            match b.save_params() {
+                Ok(v) => json_resp(&mut s, 200, &v),
+                Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
+            }
+        }
         ("GET", ["logo.png"]) => respond(&mut s, 200, "image/png", LOGO),
         ("GET", ["favicon.png"]) | ("GET", ["favicon.ico"]) => respond(&mut s, 200, "image/png", ICON),
         ("GET", ["api", "state"]) => json_resp(&mut s, 200, &b.state(true)),
-        ("GET", ["api", "manifest"]) => json_resp(&mut s, 200, &serde_json::to_value(&b.manifest).unwrap_or_default()),
+        ("GET", ["api", "manifest"]) => json_resp(&mut s, 200, &serde_json::to_value(&*b.manifest()).unwrap_or_default()),
         ("GET", ["api", "stream"]) => {
             write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n")?;
             while !stop.load(Ordering::Relaxed) {
@@ -116,7 +252,50 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
             }
             Ok(())
         }
-        ("GET", ["api", "static"]) => json_resp(&mut s, 200, &b.static_info()),
+        ("GET", ["api", "static"]) => {
+            let mut v = b.static_info();
+            if let (Some(o), Value::Object(extra)) = (v.as_object_mut(), b.static_v2()) {
+                o.extend(extra);
+                o.insert("link_kind".into(), json!(link_kind(&s)));
+            }
+            json_resp(&mut s, 200, &v)
+        }
+        ("GET", ["api", "snapshot"]) => json_resp(&mut s, 200, &b.snapshot()),
+        ("GET", ["api", "vars"]) => json_resp(&mut s, 200, &json!({"vars": b.manifest().vars})),
+        ("POST", ["api", "vars"]) => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            if !b.check_token(body["token"].as_str().unwrap_or("")) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
+            }
+            let vars: std::collections::BTreeMap<String, String> = body["vars"].as_object().map(|o| {
+                o.iter().map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect()
+            }).unwrap_or_default();
+            match b.set_vars(&vars, body["restart_affected"].as_bool().unwrap_or(true)) {
+                Ok(v) => json_resp(&mut s, 200, &v),
+                Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", ["api", "slot", slot, "select"]) => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            if !b.check_token(body["token"].as_str().unwrap_or("")) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
+            }
+            match b.select_slot(slot, body["variant"].as_str().unwrap_or("")) {
+                Ok(v) => json_resp(&mut s, 200, &v),
+                Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", ["api", "estop"]) => {
+            // Tier 2, but never refused for a read-only board: stopping is always allowed with the token.
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            if !b.check_token(body["token"].as_str().unwrap_or("")) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
+            }
+            match b.estop() {
+                Ok(v) => json_resp(&mut s, 200, &v),
+                Err(e) => json_resp(&mut s, 500, &json!({"ok": false, "error": e})),
+            }
+        }
         ("GET", ["api", "lite"]) => {
             // Low-bandwidth stream for viewers on a radio link: an event only when the live
             // values change (checked once a second), and a 3-byte keepalive every 5 s.
