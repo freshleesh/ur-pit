@@ -96,6 +96,18 @@ fn json_resp(s: &mut TcpStream, code: u16, v: &Value) -> std::io::Result<()> {
     respond(s, code, "application/json", v.to_string().as_bytes())
 }
 
+/// How the browser reached the board (DESIGN_V2 §2): `LOCAL` (same computer), `HOTSPOT` (the
+/// car's own WiFi, NetworkManager's shared network 10.42.0.0/24) or `LAN` (a router).
+fn link_kind(s: &TcpStream) -> &'static str {
+    let peer = s.peer_addr().map(|a| a.ip());
+    let local = s.local_addr().map(|a| a.ip());
+    match (peer, local) {
+        (Ok(p), _) if p.is_loopback() => "LOCAL",
+        (_, Ok(std::net::IpAddr::V4(l))) if l.octets()[..3] == [10, 42, 0] => "HOTSPOT",
+        _ => "LAN",
+    }
+}
+
 fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Result<()> {
     let Some(req) = read_req(&mut s)? else { return Ok(()) };
     let q = |k: &str| req.query.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone());
@@ -105,7 +117,7 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
         ("GET", ["logo.png"]) => respond(&mut s, 200, "image/png", LOGO),
         ("GET", ["favicon.png"]) | ("GET", ["favicon.ico"]) => respond(&mut s, 200, "image/png", ICON),
         ("GET", ["api", "state"]) => json_resp(&mut s, 200, &b.state(true)),
-        ("GET", ["api", "manifest"]) => json_resp(&mut s, 200, &serde_json::to_value(&b.manifest).unwrap_or_default()),
+        ("GET", ["api", "manifest"]) => json_resp(&mut s, 200, &serde_json::to_value(&*b.manifest()).unwrap_or_default()),
         ("GET", ["api", "stream"]) => {
             write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n")?;
             while !stop.load(Ordering::Relaxed) {
@@ -116,7 +128,50 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
             }
             Ok(())
         }
-        ("GET", ["api", "static"]) => json_resp(&mut s, 200, &b.static_info()),
+        ("GET", ["api", "static"]) => {
+            let mut v = b.static_info();
+            if let (Some(o), Value::Object(extra)) = (v.as_object_mut(), b.static_v2()) {
+                o.extend(extra);
+                o.insert("link_kind".into(), json!(link_kind(&s)));
+            }
+            json_resp(&mut s, 200, &v)
+        }
+        ("GET", ["api", "snapshot"]) => json_resp(&mut s, 200, &b.snapshot()),
+        ("GET", ["api", "vars"]) => json_resp(&mut s, 200, &json!({"vars": b.manifest().vars})),
+        ("POST", ["api", "vars"]) => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            if !b.check_token(body["token"].as_str().unwrap_or("")) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
+            }
+            let vars: std::collections::BTreeMap<String, String> = body["vars"].as_object().map(|o| {
+                o.iter().map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect()
+            }).unwrap_or_default();
+            match b.set_vars(&vars, body["restart_affected"].as_bool().unwrap_or(true)) {
+                Ok(v) => json_resp(&mut s, 200, &v),
+                Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", ["api", "slot", slot, "select"]) => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            if !b.check_token(body["token"].as_str().unwrap_or("")) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
+            }
+            match b.select_slot(slot, body["variant"].as_str().unwrap_or("")) {
+                Ok(v) => json_resp(&mut s, 200, &v),
+                Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", ["api", "estop"]) => {
+            // Tier 2, but never refused for a read-only board: stopping is always allowed with the token.
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            if !b.check_token(body["token"].as_str().unwrap_or("")) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
+            }
+            match b.estop() {
+                Ok(v) => json_resp(&mut s, 200, &v),
+                Err(e) => json_resp(&mut s, 500, &json!({"ok": false, "error": e})),
+            }
+        }
         ("GET", ["api", "lite"]) => {
             // Low-bandwidth stream for viewers on a radio link: an event only when the live
             // values change (checked once a second), and a 3-byte keepalive every 5 s.

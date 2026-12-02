@@ -34,6 +34,100 @@ pub struct Manifest {
     /// Buttons that open another tool, e.g. the UR Pitwall viewer through its `ur-pitwall://` link.
     #[serde(default)]
     pub links: Vec<Link>,
+
+    // ---- ur-pit v2 (DESIGN_V2 §4). All optional: v1 manifests parse unchanged. ----
+    /// Mutually exclusive algorithm variants under one id (e.g. localization: slam | pf). The
+    /// active variant appears in `modules` as a module whose id is the slot id.
+    #[serde(default)]
+    pub slots: Vec<Slot>,
+    /// `manifest` (default): measure only the topics the manifest declares. `all`: every topic.
+    #[serde(default)]
+    pub watch_mode: WatchMode,
+    #[serde(default)]
+    pub events_topic: Option<String>,
+    #[serde(default)]
+    pub maps_dir: Option<String>,
+    #[serde(default)]
+    pub recordings_dir: Option<String>,
+    /// ROS 2 parameters exposed for live tuning.
+    #[serde(default)]
+    pub tunable_params: Vec<TunableParam>,
+    /// Telemetry bridge mapping and initial channels, passed through to `ur-pit-bridge`.
+    #[serde(default)]
+    pub bridge: Option<serde_json::Value>,
+    /// The manifest as written (before variables and slots), to rebuild it on a change.
+    #[serde(skip)]
+    pub source: String,
+    /// Variable overrides applied on top of `vars` from the file (command line, POST /api/vars).
+    #[serde(skip)]
+    pub var_overrides: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchMode {
+    #[default]
+    Manifest,
+    All,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Slot {
+    pub id: String,
+    pub name: String,
+    pub layer: String,
+    /// Id of the variant in use.
+    pub active: String,
+    pub variants: Vec<Variant>,
+    #[serde(default)]
+    pub autostart: bool,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Variant {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub launch: Vec<String>,
+    #[serde(default)]
+    pub nodes: Vec<String>,
+    #[serde(default)]
+    pub provides: Vec<TopicSpec>,
+    #[serde(default)]
+    pub requires: Vec<String>,
+    #[serde(default = "default_grace")]
+    pub grace_s: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TunableParam {
+    pub id: String,
+    /// ROS node, e.g. `/controller_node`.
+    pub node: String,
+    /// Parameter name on that node.
+    pub param: String,
+    #[serde(default)]
+    pub label: String,
+    /// `float` | `int` | `bool`
+    #[serde(rename = "type", default = "float_ty")]
+    pub ty: String,
+    #[serde(default)]
+    pub min: Option<f64>,
+    #[serde(default)]
+    pub max: Option<f64>,
+    #[serde(default)]
+    pub step: Option<f64>,
+    /// May be changed while the car moves (otherwise only when stopped).
+    #[serde(default)]
+    pub allow_while_moving: bool,
+}
+
+fn float_ty() -> String {
+    "float".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,6 +153,22 @@ pub struct Action {
     #[serde(default)]
     pub description: String,
     pub publish: PublishSpec,
+    /// `observe` | `operate` | `actuate` (default: actuate, the strictest).
+    #[serde(default = "actuate")]
+    pub tier: String,
+    /// Refused while the car moves (motion topic speed above 0.05 m/s).
+    #[serde(default)]
+    pub require_stopped: bool,
+    /// > 0: the action needs a held button (heartbeat at least every `deadman_ms`).
+    #[serde(default)]
+    pub deadman_ms: u32,
+    /// No confirmation dialog in the UI (e-stop).
+    #[serde(default)]
+    pub bypass_confirm: bool,
+}
+
+fn actuate() -> String {
+    "actuate".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -143,14 +253,82 @@ pub struct TopicSpec {
     /// Published once and kept (transient local), like a map or a raceline.
     #[serde(default)]
     pub latched: bool,
+    /// Measure this topic even if it is heavy (images, point clouds) or an event topic.
+    #[serde(default)]
+    pub measure: bool,
 }
+
+/// Message types the board never subscribes to unless `measure: true` (DESIGN_V2 §1.2).
+pub const HEAVY_TYPES: &[&str] = &["sensor_msgs/msg/Image", "sensor_msgs/msg/CompressedImage", "sensor_msgs/msg/PointCloud2"];
 
 impl Manifest {
     pub fn from_yaml(text: &str) -> Result<Self, String> {
+        Self::build(text, &BTreeMap::new(), &BTreeMap::new())
+    }
+
+    /// Parses `text`, applies variable overrides and slot choices (`slot id -> variant id`),
+    /// turns each slot's active variant into a module, expands `${vars}` and validates.
+    pub fn build(text: &str, vars: &BTreeMap<String, String>, active: &BTreeMap<String, String>) -> Result<Self, String> {
         let mut m: Manifest = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
+        m.source = text.to_string();
+        m.var_overrides = vars.clone();
+        for (k, v) in vars {
+            m.vars.insert(k.clone(), v.clone());
+        }
+        for s in &mut m.slots {
+            if let Some(a) = active.get(&s.id) {
+                if !s.variants.iter().any(|v| &v.id == a) {
+                    return Err(format!("slot {:?} has no variant {:?}", s.id, a));
+                }
+                s.active = a.clone();
+            }
+            let v = s.variants.iter().find(|v| v.id == s.active).ok_or_else(|| format!("slot {:?}: active variant {:?} not listed", s.id, s.active))?;
+            if m.modules.iter().any(|x| x.id == s.id) {
+                return Err(format!("slot id {:?} is also a module id", s.id));
+            }
+            m.modules.push(Module {
+                id: s.id.clone(),
+                name: format!("{} · {}", s.name, v.name),
+                layer: s.layer.clone(),
+                description: if v.description.is_empty() { s.description.clone() } else { v.description.clone() },
+                launch: v.launch.clone(),
+                nodes: v.nodes.clone(),
+                provides: v.provides.clone(),
+                requires: v.requires.clone(),
+                autostart: s.autostart,
+                grace_s: v.grace_s,
+            });
+        }
         m.expand_vars();
         m.validate()?;
         Ok(m)
+    }
+
+    /// The same manifest with other variables or slot choices (current choices kept otherwise).
+    pub fn rebuild(&self, vars: Option<&BTreeMap<String, String>>, slot: Option<(&str, &str)>) -> Result<Self, String> {
+        let mut overrides = self.var_overrides.clone();
+        if let Some(v) = vars {
+            overrides.extend(v.iter().map(|(k, x)| (k.clone(), x.clone())));
+        }
+        let mut active: BTreeMap<String, String> = self.slots.iter().map(|s| (s.id.clone(), s.active.clone())).collect();
+        if let Some((s, v)) = slot {
+            if !self.slots.iter().any(|x| x.id == s) {
+                return Err(format!("unknown slot {s}"));
+            }
+            active.insert(s.into(), v.into());
+        }
+        Self::build(&self.source, &overrides, &active)
+    }
+
+    /// Topics the board should measure under the watch mode (DESIGN_V2 §1.2): declared provides,
+    /// minus heavy types (images, point clouds) unless `measure: true`. Event topics stay: they
+    /// are light and carry state text (e.g. the drive gate's).
+    pub fn watched(&self) -> Vec<&TopicSpec> {
+        self.modules
+            .iter()
+            .flat_map(|m| m.provides.iter())
+            .filter(|p| p.measure || !HEAVY_TYPES.contains(&p.ty.as_str()))
+            .collect()
     }
 
     fn expand_vars(&mut self) {
@@ -166,13 +344,7 @@ impl Manifest {
 
     /// Overrides `vars` from `key=value` strings and expands again (used by the command line).
     pub fn with_vars(text: &str, overrides: &[(String, String)]) -> Result<Self, String> {
-        let mut m: Manifest = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
-        for (k, v) in overrides {
-            m.vars.insert(k.clone(), v.clone());
-        }
-        m.expand_vars();
-        m.validate()?;
-        Ok(m)
+        Self::build(text, &overrides.iter().cloned().collect(), &BTreeMap::new())
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -317,6 +489,69 @@ modules:
         let up = m.upstream("ctl");
         assert!(up.contains(&"plan".to_string()) && up.contains(&"loc".to_string()) && up.contains(&"sim".to_string()));
         assert!(m.impact_of_stopping(&["viz"]).is_empty());
+    }
+
+    const V2: &str = r#"
+board: v2 test
+mode: sim
+motion_topic: /drive
+vars: {map: f}
+layers:
+  - {id: sources, name: Sources}
+  - {id: state, name: State}
+  - {id: control, name: Control}
+slots:
+  - id: localization
+    name: Localization
+    layer: state
+    active: slam
+    variants:
+      - id: slam
+        name: SLAM
+        launch: [sh, -c, "echo slam ${map}; sleep 60"]
+        requires: [/scan]
+        provides: [{topic: /pose, type: nav_msgs/msg/Odometry, hz: 40}]
+      - id: pf
+        name: Particle filter
+        launch: [sh, -c, "echo pf ${map}; sleep 60"]
+        requires: [/scan, /map]
+        provides: [{topic: /pose, type: nav_msgs/msg/Odometry, hz: 40}]
+modules:
+  - id: lidar
+    name: Lidar
+    layer: sources
+    launch: [sh, -c, "sleep 60"]
+    provides:
+      - {topic: /scan, type: sensor_msgs/msg/LaserScan, hz: 40}
+      - {topic: /cloud, type: sensor_msgs/msg/PointCloud2, hz: 10}
+  - id: gate
+    name: Gate
+    layer: control
+    launch: [sh, -c, "sleep 60"]
+    requires: [/pose]
+    provides: [{topic: /drive, type: ackermann_msgs/msg/AckermannDriveStamped, hz: 50}]
+tunable_params:
+  - {id: speed_scale, node: /ctrl, param: speed_scale, min: 0.2, max: 1.5}
+"#;
+
+    #[test]
+    fn slots_become_modules_and_rebuild() {
+        let m = Manifest::from_yaml(V2).unwrap();
+        let loc = m.module("localization").unwrap();
+        assert_eq!(loc.name, "Localization · SLAM");
+        assert_eq!(loc.launch[2], "echo slam f; sleep 60");
+        // The same topic in two variants is fine: only the active one provides it.
+        assert_eq!(m.providers().get("/pose").map(String::as_str), Some("localization"));
+        assert!(m.edges().iter().any(|(p, c, _)| p == "localization" && c == "gate"));
+        let pf = m.rebuild(None, Some(("localization", "pf"))).unwrap();
+        assert_eq!(pf.module("localization").unwrap().requires, vec!["/scan", "/map"]);
+        let v = pf.rebuild(Some(&[("map".to_string(), "hall".to_string())].into_iter().collect()), None).unwrap();
+        assert_eq!(v.module("localization").unwrap().launch[2], "echo pf hall; sleep 60", "slot choice kept, var applied");
+        assert!(m.rebuild(None, Some(("localization", "nope"))).is_err());
+        assert_eq!(m.watch_mode, WatchMode::Manifest);
+        let watched: Vec<&str> = m.watched().iter().map(|t| t.topic.as_str()).collect();
+        assert!(watched.contains(&"/scan") && !watched.contains(&"/cloud"), "point clouds are not watched by default");
+        assert_eq!(m.tunable_params[0].ty, "float");
     }
 
     #[test]

@@ -61,7 +61,7 @@ pub fn run_with(manifest: manifest::Manifest, topics: Arc<topics::TopicTable>, o
     let token_required = !opt.token.is_empty();
     let board = Arc::new(board::Board::new(manifest, topics, opt.token.clone(), commands, opt.bridge_file.clone(), opt.state_dir.clone()));
     let stop = stop.unwrap_or_else(server::install_signal_flag);
-    eprintln!("[control_board] {} on http://{} (commands {})", board.manifest.board, opt.bind,
+    eprintln!("[control_board] {} on http://{} (commands {})", board.manifest().board, opt.bind,
               if commands { "on" } else { "off (read-only)" });
     board.event("info", format!("board up, commands {}", if commands { "on" } else { "off" }));
     {
@@ -82,7 +82,7 @@ pub fn run_with(manifest: manifest::Manifest, topics: Arc<topics::TopicTable>, o
         let port_of = |a: &str| a.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()).unwrap_or(7600);
         let info = serde_json::json!({
             "ur": 1, "car": opt.car_name.clone().unwrap_or_else(|| board.host.clone()),
-            "board": port_of(&opt.bind), "pitwall": 7400, "mode": board.manifest.mode, "name": board.manifest.board,
+            "board": port_of(&opt.bind), "pitwall": 7400, "mode": board.manifest().mode, "name": board.manifest().board,
             "token_required": token_required,
         });
         let s = stop.clone();

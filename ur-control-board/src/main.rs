@@ -100,7 +100,7 @@ fn main() {
 
 /// Publishes a module's topics while its placeholder process runs and its inputs are alive.
 fn demo_feed(b: Arc<Board>, topics: Arc<TopicTable>, stop: Arc<AtomicBool>) {
-    let m = b.manifest.clone();
+    let m = b.manifest().clone();
     let tick = Duration::from_millis(5);
     let mut next: BTreeMap<String, Instant> = BTreeMap::new();
     let mut latched_done: BTreeMap<String, bool> = BTreeMap::new();
