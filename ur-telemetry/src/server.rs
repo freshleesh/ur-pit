@@ -26,7 +26,7 @@
 
 use crate::file::Writer;
 use crate::{
-    encode, read_frame, wall_time, ClientHello, ClientMsg, Command, CommandAck, Event, LinkStats,
+    encode, read_frame, wall_time, ClientHello, ClientMsg, Command, CommandAck, CommandReq, Event, LinkStats,
     Msg, Pong, ServerHello, PROTOCOL_VERSION,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -118,6 +118,9 @@ enum Kind {
     Obstacles,
     Scan,
     Metrics,
+    Overlay,
+    Cloud3D,
+    Tf,
 }
 
 type Key = (Kind, String);
@@ -209,6 +212,9 @@ fn key_of(m: &Msg) -> Option<Key> {
         Msg::Obstacles(o) => (Kind::Obstacles, o.car.clone()),
         Msg::Scan(s) => (Kind::Scan, s.car.clone()),
         Msg::Metrics(m) => (Kind::Metrics, m.car.clone()),
+        Msg::Overlay(o) => (Kind::Overlay, o.car.clone()),
+        Msg::PointCloud3D(c) => (Kind::Cloud3D, c.car.clone()),
+        Msg::TfHealth(_) => (Kind::Tf, String::new()),
         _ => return None,
     })
 }
@@ -572,7 +578,15 @@ fn handle_client(h: Arc<Hub>, s: TcpStream) {
                     .into(),
                 );
             }
-            Ok(Some(ClientMsg::Command(req))) => {
+            Ok(Some(m @ (ClientMsg::Command(_) | ClientMsg::SetChannels(_) | ClientMsg::RecordControl { .. }))) => {
+                let req = match m {
+                    ClientMsg::Command(r) => r,
+                    ClientMsg::SetChannels(c) => CommandReq { id: 0, cmd: Command::SetChannels(c) },
+                    ClientMsg::RecordControl { action, label } => {
+                        CommandReq { id: 0, cmd: Command::RecordControl { action, label } }
+                    }
+                    _ => unreachable!(),
+                };
                 let name_ok = h.cfg.allow_commands.iter().any(|c| c == req.cmd.name());
                 let reject = if !client.authenticated {
                     Some(if h.cfg.token.is_empty() {

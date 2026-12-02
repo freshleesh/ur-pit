@@ -162,6 +162,8 @@ impl Run {
                 sorted_insert(&mut s.scans, sc, |f| f.t);
             }
             Msg::Hello(_) | Msg::Pong(_) | Msg::Stats(_) => {}
+            // v1.1 messages are drawn by the web viewer only (the egui window is being retired).
+            Msg::Overlay(_) | Msg::PointCloud3D(_) | Msg::TfHealth(_) => {}
         }
     }
 
