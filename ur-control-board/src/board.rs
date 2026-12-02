@@ -89,7 +89,10 @@ pub struct Board {
     events: Mutex<Vec<Value>>,
     t0: Instant,
     pub host: String,
-    action_sink: Mutex<Option<ActionSink>>,
+    /// Shared so a long action never blocks the e-stop (the lock is held only to clone it).
+    action_sink: Mutex<Option<SharedSink>>,
+    /// Deadman actions in progress: id -> last heartbeat.
+    held: Arc<Mutex<BTreeMap<String, Instant>>>,
     /// Last rate sent per topic on the lite stream (hysteresis).
     lite_sent: Mutex<BTreeMap<String, f64>>,
     /// Telemetry channel configuration for the bridge (DESIGN_V2 §4 `bridge.channels`).
@@ -115,6 +118,7 @@ pub trait ParamSink: Send + Sync {
 
 /// Publishes an action's message (the ROS side installs it).
 pub type ActionSink = Box<dyn Fn(&PublishSpec) -> Result<(), String> + Send + Sync>;
+type SharedSink = Arc<dyn Fn(&PublishSpec) -> Result<(), String> + Send + Sync>;
 
 fn topic_health(spec: Option<&TopicSpec>, v: Option<&TopicView>) -> TopicHealth {
     // Heavy topics the board does not measure (watch mode, DESIGN_V2 §1.2): no data is expected,
@@ -177,6 +181,7 @@ impl Board {
             t0: Instant::now(),
             host,
             action_sink: Mutex::new(None),
+            held: Arc::new(Mutex::new(BTreeMap::new())),
             lite_sent: Mutex::new(BTreeMap::new()),
             channels: Mutex::new(Value::Null),
             subscribed: Mutex::new(BTreeSet::new()),
@@ -437,18 +442,71 @@ impl Board {
     }
 
     pub fn set_action_sink(&self, f: ActionSink) {
-        *self.action_sink.lock().unwrap() = Some(f);
+        *self.action_sink.lock().unwrap() = Some(Arc::from(f));
     }
 
-    pub fn action(&self, id: &str) -> Result<(), String> {
+    fn sink(&self) -> Option<SharedSink> {
+        self.action_sink.lock().unwrap().clone()
+    }
+
+    /// Tier of an action (`observe` needs no token).
+    pub fn action_tier(&self, id: &str) -> Option<String> {
+        self.manifest().actions.iter().find(|a| a.id == id).map(|a| a.tier.clone())
+    }
+
+    /// Runs an action. `hold`: for deadman actions (`deadman_ms` > 0), `Some(true)` starts or keeps
+    /// it going (send at least every `deadman_ms`), `Some(false)` releases it; it then sends its
+    /// stop message. Other actions publish `times` messages, then the stop message.
+    /// `require_stopped` actions are refused while the car moves (> 0.05 m/s).
+    pub fn action(&self, id: &str, hold: Option<bool>) -> Result<Value, String> {
         let manifest = self.manifest();
-        if !self.commands {
+        let a = manifest.actions.iter().find(|a| a.id == id).ok_or_else(|| format!("unknown action {id}"))?.clone();
+        if !self.commands && a.tier != "observe" {
             return Err("commands are disabled on this board (read-only)".into());
         }
-        let a = manifest.actions.iter().find(|a| a.id == id).ok_or_else(|| format!("unknown action {id}"))?;
-        let g = self.action_sink.lock().unwrap();
-        let f = g.as_ref().ok_or("actions need the ROS node (this board has no publisher)")?;
+        if a.require_stopped {
+            let v = self.param_sink.lock().unwrap().as_ref().and_then(|p| p.speed());
+            if v.is_some_and(|v| v.abs() > 0.05) {
+                return Err(format!("{} needs the car stopped (moving at {:.2} m/s)", a.name, v.unwrap_or(0.0)));
+            }
+        }
+        let f = self.sink().ok_or("actions need the ROS node (this board has no publisher)")?;
         let dt = std::time::Duration::from_secs_f64(1.0 / a.publish.hz.max(0.1));
+        let stop_spec = a.publish.stop_msg.clone().map(|m| PublishSpec { msg: m, times: a.publish.stop_times, stop_msg: None, ..a.publish.clone() });
+        if a.deadman_ms > 0 {
+            let mut held = self.held.lock().unwrap();
+            if hold == Some(false) {
+                // Released: the runner notices at its next tick and sends the stop message.
+                held.insert(id.to_string(), Instant::now() - std::time::Duration::from_secs(3600));
+                return Ok(json!({"ok": true, "held": false}));
+            }
+            let running = held.contains_key(id);
+            held.insert(id.to_string(), Instant::now());
+            drop(held);
+            if !running {
+                let (held, idc, limit) = (self.held.clone(), id.to_string(), std::time::Duration::from_millis(a.deadman_ms as u64));
+                let spec = a.publish.clone();
+                std::thread::spawn(move || {
+                    loop {
+                        let alive = held.lock().unwrap().get(&idc).is_some_and(|t| t.elapsed() < limit);
+                        if !alive {
+                            break;
+                        }
+                        let _ = f(&spec);
+                        std::thread::sleep(dt);
+                    }
+                    held.lock().unwrap().remove(&idc);
+                    if let Some(st) = &stop_spec {
+                        for _ in 0..st.times.max(1) {
+                            let _ = f(st);
+                            std::thread::sleep(dt);
+                        }
+                    }
+                });
+                self.audit("action", json!({"id": id, "deadman_ms": a.deadman_ms, "start": true}));
+            }
+            return Ok(json!({"ok": true, "held": true, "deadman_ms": a.deadman_ms}));
+        }
         let mut r = Ok(());
         for i in 0..a.publish.times.max(1) {
             r = f(&a.publish);
@@ -460,16 +518,15 @@ impl Board {
             }
         }
         // The stop message goes out even if sending failed half way.
-        if let Some(stop) = &a.publish.stop_msg {
-            let spec = PublishSpec { msg: stop.clone(), times: a.publish.stop_times, stop_msg: None, ..a.publish.clone() };
-            for _ in 0..spec.times.max(1) {
+        if let Some(st) = &stop_spec {
+            for _ in 0..st.times.max(1) {
                 std::thread::sleep(dt);
-                let _ = f(&spec);
+                let _ = f(st);
             }
         }
         r?;
-        self.event("info", format!("action: {}", a.name));
-        Ok(())
+        self.audit("action", json!({"id": id, "name": a.name, "tier": a.tier}));
+        Ok(json!({"ok": true}))
     }
 
     pub fn set_bridge(&self, topics: Vec<String>) {
@@ -574,6 +631,11 @@ impl Board {
         let man = self.manifest();
         let mut out = json!({"m": mods, "mo": {"ok": full["motion"]["live"], "fl": full["motion"]["commands_flowing"], "br": full["motion"]["broken"], "hold": full["motion"]["holding"]},
                "ev": ev.len(), "last": ev.last().map(|e| e["text"].clone())});
+        // v2, additive: the bridge's status (recording, viewers) when it is fresh (< 3 s).
+        if let Some(bs) = self.bridge_status() {
+            out["rec"] = bs["recording"].clone();
+            out["viewers"] = bs["viewers"].clone();
+        }
         // v2, additive: active slot variants and the current vars (only when the manifest has them).
         if !man.slots.is_empty() {
             out["slots"] = json!(man.slots.iter().map(|s| (s.id.clone(), s.active.clone())).collect::<BTreeMap<_, _>>());
@@ -649,7 +711,7 @@ impl Board {
         let line = json!({"kind": kind, "t_board": self.t0.elapsed().as_secs_f64(), "detail": detail});
         self.event("audit", line.to_string());
         let manifest = self.manifest();
-        if let (Some(topic), Some(f)) = (manifest.events_topic.as_ref(), self.action_sink.lock().unwrap().as_ref()) {
+        if let (Some(topic), Some(f)) = (manifest.events_topic.as_ref(), self.sink()) {
             let spec = PublishSpec {
                 topic: topic.clone(),
                 ty: "std_msgs/msg/String".into(),
@@ -756,7 +818,7 @@ impl Board {
         let mut zeros_sent = 0u32;
         if let Some(topic) = &manifest.motion_topic {
             let ty = manifest.modules.iter().flat_map(|m| m.provides.iter()).find(|p| &p.topic == topic).map(|p| p.ty.clone());
-            if let (Some(ty), Some(f)) = (ty, self.action_sink.lock().unwrap().as_ref()) {
+            if let (Some(ty), Some(f)) = (ty, self.sink()) {
                 // An empty message: every field zero (speed, steering, ...).
                 let spec = PublishSpec { topic: topic.clone(), ty, msg: json!({}), times: 1, hz: 50.0, stop_msg: None, stop_times: 0 };
                 for _ in 0..25 {
@@ -771,6 +833,15 @@ impl Board {
         self.event("error", format!("E-STOP: stopped {}, {} zero commands", if stopped.is_empty() { "nothing".to_string() } else { stopped.join(", ") }, zeros_sent));
         self.audit("estop", r.clone());
         Ok(r)
+    }
+
+    /// `<state_dir>/bridge_status.json` written by ur_pit_bridge once a second; None when absent or
+    /// older than 3 s (bridge not running).
+    pub fn bridge_status(&self) -> Option<Value> {
+        let p = self.sup.dir().join("bridge_status.json");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
+        let age = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64() - v["t"].as_f64()?;
+        (age < 3.0).then_some(v)
     }
 
     /// One JSON for an agent or a CLI: what runs, what is wrong and why (DESIGN_V2 §7.2).
@@ -803,6 +874,7 @@ impl Board {
             "running": running,
             "unhealthy": unhealthy,
             "recent_events": recent,
+            "bridge": self.bridge_status(),
         })
     }
 

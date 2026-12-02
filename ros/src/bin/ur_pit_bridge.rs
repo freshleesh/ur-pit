@@ -219,6 +219,8 @@ fn run() -> R<()> {
     let mut last_file_check = Instant::now();
     let mut file_mtime = None;
     let mut last_tf = Instant::now();
+    let mut last_status = Instant::now();
+    let status_file = state_dir.join("bridge_status.json");
 
     while !stop.load(Ordering::Relaxed) {
         // (Re)subscribe when the channel set changed.
@@ -456,6 +458,22 @@ fn run() -> R<()> {
                 if c != st.borrow().ch {
                     st.borrow_mut().ch = c;
                 }
+            }
+        }
+        // Status for the board (recording, viewers), once a second.
+        if last_status.elapsed() >= Duration::from_secs(1) {
+            last_status = Instant::now();
+            let s = st.borrow();
+            let stats = s.srv.stats();
+            let v = serde_json::json!({
+                "t": now(), "recording": s.rec.as_ref().map(|r| r.1.clone()), "viewers": stats.clients,
+                "viewer_names": stats.per_client.iter().map(|c| c.0.clone()).collect::<Vec<_>>(),
+                "max_viewers": bcfg.max_viewers, "channels": s.ch,
+            });
+            let _ = std::fs::create_dir_all(&state_dir);
+            let tmp = state_dir.join("bridge_status.json.tmp");
+            if std::fs::write(&tmp, v.to_string()).is_ok() {
+                let _ = std::fs::rename(&tmp, &status_file);
             }
         }
         // TF health at its rate, overlays at theirs.

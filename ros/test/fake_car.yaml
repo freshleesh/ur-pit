@@ -25,6 +25,22 @@ modules:
 tunable_params:
   - {id: speed_scale, node: /fake_car, param: speed_scale, label: Speed scale, min: 0.2, max: 1.5, step: 0.05, allow_while_moving: true}
   - {id: l1_gain, node: /fake_car, param: l1_gain, label: L1 gain, min: 0.2, max: 2.0, allow_while_moving: false}
+actions:
+  - {id: ping, name: Ping (observe), tier: observe, publish: {topic: /ur_pit/ping, type: std_msgs/msg/String, msg: {data: ping}, times: 1}}
+  - id: spin
+    name: Wheels 0.5 m/s (stopped only)
+    tier: actuate
+    require_stopped: true
+    publish: {topic: /bench_cmd, type: ackermann_msgs/msg/AckermannDriveStamped, msg: {drive: {speed: 0.5}}, times: 20, hz: 20, stop_msg: {drive: {speed: 0.0}}, stop_times: 5}
+  - id: hold
+    name: Manual drive (hold)
+    tier: actuate
+    deadman_ms: 500
+    publish: {topic: /hold_cmd, type: ackermann_msgs/msg/AckermannDriveStamped, msg: {drive: {speed: 0.3}}, hz: 20, stop_msg: {drive: {speed: 0.0}}, stop_times: 5}
+  - id: long
+    name: Long action (10 s)
+    tier: operate
+    publish: {topic: /long_cmd, type: std_msgs/msg/String, msg: {data: x}, times: 100, hz: 10}
 bridge:
   ws_port: 7455
   topics:

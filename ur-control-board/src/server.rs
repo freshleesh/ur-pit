@@ -329,7 +329,9 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
             let mut last = String::new();
             let mut quiet = 0u32;
             while !stop.load(Ordering::Relaxed) {
-                let now = b.lite().to_string();
+                let mut lv = b.lite();
+                lv["link_kind"] = json!(link_kind(&s));
+                let now = lv.to_string();
                 if now != last {
                     write!(s, "data: {now}\n\n")?;
                     last = now;
@@ -367,11 +369,12 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
         }
         ("POST", ["api", "action", id]) => {
             let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
-            if !b.check_token(body["token"].as_str().unwrap_or("")) {
+            // Tier observe needs no token; operate and actuate do.
+            if b.action_tier(id).as_deref() != Some("observe") && !b.check_token(body["token"].as_str().unwrap_or("")) {
                 return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
             }
-            match b.action(id) {
-                Ok(()) => json_resp(&mut s, 200, &json!({"ok": true})),
+            match b.action(id, body["hold"].as_bool()) {
+                Ok(v) => json_resp(&mut s, 200, &v),
                 Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
             }
         }
