@@ -163,11 +163,35 @@ fn link_kind(s: &TcpStream) -> &'static str {
     }
 }
 
+/// Live streams (SSE) open now. Each costs a little WiFi; the cap is the manifest's
+/// `bridge.max_viewers` (default 2) plus one spare for a reconnecting browser.
+static STREAMS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn max_streams(b: &Board) -> usize {
+    b.manifest().bridge.as_ref().and_then(|x| x["max_viewers"].as_u64()).unwrap_or(2) as usize + 1
+}
+
+struct StreamGuard;
+impl StreamGuard {
+    fn new() -> Self {
+        STREAMS.fetch_add(1, Ordering::Relaxed);
+        StreamGuard
+    }
+}
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        STREAMS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Result<()> {
     let Some(req) = read_req(&mut s)? else { return Ok(()) };
     let q = |k: &str| req.query.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone());
     let parts: Vec<&str> = req.path.trim_matches('/').split('/').collect();
     let token_ok = |body: &Value| b.check_token(body["token"].as_str().unwrap_or(""));
+    if req.method == "GET" && matches!(parts.as_slice(), ["api", "lite"] | ["api", "stream"]) && STREAMS.load(Ordering::Relaxed) >= max_streams(b) {
+        return json_resp(&mut s, 503, &json!({"ok": false, "error": format!("too many viewers (at most {})", max_streams(b) - 1)}));
+    }
     match (req.method.as_str(), parts.as_slice()) {
         ("GET", p) if p.first() != Some(&"api") && web_dir().is_some() => {
             let dir = web_dir().unwrap();
@@ -243,6 +267,7 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
         ("GET", ["api", "state"]) => json_resp(&mut s, 200, &b.state(true)),
         ("GET", ["api", "manifest"]) => json_resp(&mut s, 200, &serde_json::to_value(&*b.manifest()).unwrap_or_default()),
         ("GET", ["api", "stream"]) => {
+            let _g = StreamGuard::new();
             write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n")?;
             while !stop.load(Ordering::Relaxed) {
                 let st = b.state(true);
@@ -297,6 +322,7 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
             }
         }
         ("GET", ["api", "lite"]) => {
+            let _g = StreamGuard::new();
             // Low-bandwidth stream for viewers on a radio link: an event only when the live
             // values change (checked once a second), and a 3-byte keepalive every 5 s.
             write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n")?;

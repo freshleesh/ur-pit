@@ -15,6 +15,12 @@ pub struct BridgeConfig {
     pub initial_pose_topic: String,
     #[serde(default = "initial_pose_max_speed")]
     pub initial_pose_max_speed: f64,
+    /// At most this many viewers at once (each costs WiFi); more are refused with a reason.
+    #[serde(default = "max_viewers")]
+    pub max_viewers: usize,
+    /// Viewers need the token even to watch (default true; false = anyone on the network may watch).
+    #[serde(default = "yes")]
+    pub viewer_token_required: bool,
     #[serde(default)]
     pub topics: Topics,
     /// Initial channel state; partial objects are merged onto the defaults.
@@ -36,6 +42,12 @@ fn initial_pose_topic() -> String {
 }
 fn initial_pose_max_speed() -> f64 {
     0.3
+}
+fn max_viewers() -> usize {
+    2
+}
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

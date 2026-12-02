@@ -153,11 +153,14 @@ fn run() -> R<()> {
         car: manifest.board.clone(),
         token: token.clone(),
         allow_commands: vec!["initial_pose".into(), "channels".into(), "record".into()],
+        max_clients: bcfg.max_viewers.max(1),
+        telemetry_needs_token: bcfg.viewer_token_required && !token.is_empty(),
         // The bridge rate-limits per channel; the server only keeps latest-wins slots.
         rates: Rates { car: 1000.0, stack: 1000.0, obstacles: 1000.0, scan: 1000.0 },
         ..Default::default()
     })?;
-    eprintln!("[ur_pit_bridge] {} on {bind} (TCP + WebSocket), channels {:?}", manifest.board, ch);
+    eprintln!("[ur_pit_bridge] {} on {bind} (TCP + WebSocket), at most {} viewers, token {}, channels {:?}", manifest.board, bcfg.max_viewers,
+              if bcfg.viewer_token_required && !token.is_empty() { "required to watch" } else { "for commands only" }, ch);
 
     let st = Rc::new(RefCell::new(St {
         srv,
