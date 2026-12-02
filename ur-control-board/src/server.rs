@@ -36,6 +36,7 @@ pub fn serve(board: Arc<Board>, bind: &str, stop: Arc<AtomicBool>) -> std::io::R
                 let b = board.clone();
                 let st = stop.clone();
                 std::thread::spawn(move || {
+                    crate::nice_board_thread();
                     let _ = s.set_nonblocking(false);
                     let _ = handle(s, &b, &st);
                 });

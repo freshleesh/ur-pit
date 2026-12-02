@@ -18,6 +18,13 @@ modules:
       - {topic: /livox/lidar, type: sensor_msgs/msg/PointCloud2, hz: 10}
       - {topic: /drive, type: ackermann_msgs/msg/AckermannDriveStamped, hz: 50}
       - {topic: /stack/state, type: std_msgs/msg/String, hz: 10}
+  - id: controller
+    name: Controller (placeholder)
+    layer: control
+    launch: [sleep, "600"]
+tunable_params:
+  - {id: speed_scale, node: /fake_car, param: speed_scale, label: Speed scale, min: 0.2, max: 1.5, step: 0.05, allow_while_moving: true}
+  - {id: l1_gain, node: /fake_car, param: l1_gain, label: L1 gain, min: 0.2, max: 2.0, allow_while_moving: false}
 bridge:
   ws_port: 7455
   topics:

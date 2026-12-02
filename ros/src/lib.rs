@@ -172,6 +172,26 @@ pub fn nice_whole_process(nice: i32) {
     }
 }
 
+/// Like [`nice_whole_process`], but leaves the threads whose name (`/proc/self/task/<tid>/comm`)
+/// is in `keep` alone: the board keeps its module spawner at the start niceness so the modules it
+/// starts do not inherit `nice`.
+pub fn nice_process_except(nice: i32, keep: &[&str]) {
+    if let Ok(rd) = std::fs::read_dir("/proc/self/task") {
+        for e in rd.flatten() {
+            let comm = std::fs::read_to_string(e.path().join("comm")).unwrap_or_default();
+            if keep.contains(&comm.trim()) {
+                continue;
+            }
+            if let Ok(tid) = e.file_name().to_string_lossy().parse::<libc::id_t>() {
+                // SAFETY: plain syscall on our own thread.
+                unsafe {
+                    libc::setpriority(libc::PRIO_PROCESS, tid, nice);
+                }
+            }
+        }
+    }
+}
+
 /// Simple rate gate: true at most `hz` times per second (with 5 % slack).
 #[derive(Default)]
 pub struct RateGate {

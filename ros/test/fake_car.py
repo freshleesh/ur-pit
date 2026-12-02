@@ -17,6 +17,8 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 rclpy.init()
 n = rclpy.create_node("fake_car")
+n.declare_parameter("speed_scale", 1.0)
+n.declare_parameter("l1_gain", 0.8)
 latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 P = lambda t, ty, q=10: n.create_publisher(ty, t, q)
 odom, cmd, scan, cloud = P("/odom", Odometry), P("/drive", AckermannDriveStamped), P("/scan", LaserScan), P("/livox/lidar", PointCloud2)
