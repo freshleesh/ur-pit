@@ -9,6 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 0.0.0.0 --port 4173",
     "typecheck": "tsc --noEmit",
+    "test": "node scripts/test_urtel.mjs",
     "mock": "node mock/server.mjs",
     "mock:dist": "node mock/server.mjs --dist ./dist"
   },

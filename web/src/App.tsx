@@ -103,7 +103,9 @@ export function App() {
       onMessage: (msg: Msg, rawBytes: number) => {
         rxBytesAccumRef.current += rawBytes;
         if (msg.tag === 'Stats') setLinkStats(msg.data);
-        if (msg.tag === 'Ack') showToast(`${msg.data.ok ? 'OK' : 'Refused'}: ${msg.data.message}`);
+        if (msg.tag === 'Ack' && (!msg.data.ok || msg.data.id > 0)) {
+          showToast(`${msg.data.ok ? 'OK' : 'Refused'}: ${msg.data.message}`);
+        }
         liveRunRef.current.push(msg);
         dirtyRef.current = true;
       },

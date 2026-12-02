@@ -950,10 +950,19 @@ function handleClientMsg(client, cmsg) {
       sendWsMsg(client, { tag: 'Pong', data: { client_t: cmsg.data.client_t, server_t: nowS } });
       break;
     case 'SetChannels':
+      if (state.token && !client.authenticated) {
+        sendWsMsg(client, { tag: 'Ack', data: { t: nowS, id: 0, ok: false, message: 'channels: wrong token' } });
+        break;
+      }
       client.channels = cmsg.data;
       state.channels = cmsg.data;
+      sendWsMsg(client, { tag: 'Ack', data: { t: nowS, id: 0, ok: true, message: 'channels updated' } });
       break;
     case 'RecordControl':
+      if (state.token && !client.authenticated) {
+        sendWsMsg(client, { tag: 'Ack', data: { t: nowS, id: 0, ok: false, message: 'record: wrong token' } });
+        break;
+      }
       if (cmsg.data.action === 'start') {
         state.rec.recording = true;
         boardEvent('info', `Recording started: ${cmsg.data.label || 'auto'}`);
@@ -966,6 +975,7 @@ function handleClientMsg(client, cmsg) {
           sendWsMsg(c, { tag: 'Event', data: { t: nowS, car: 'ego', kind: 'info', text: `Bookmark: ${cmsg.data.label || 'marker'}`, value: null } });
         }
       }
+      sendWsMsg(client, { tag: 'Ack', data: { t: nowS, id: 0, ok: true, message: `record ${cmsg.data.action}` } });
       broadcastLite();
       break;
     case 'Command':

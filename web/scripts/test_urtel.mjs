@@ -7,6 +7,93 @@ import * as esbuild from 'esbuild';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(__dirname, '..');
 
+function resolveVectorsDir() {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--vectors' && args[i + 1]) {
+      return path.resolve(webRoot, args[i + 1]);
+    }
+  }
+  const candidates = [
+    path.resolve(webRoot, '../ur-telemetry/tests/vectors'),
+    path.resolve(webRoot, '../../ur-pit-track-a/ur-telemetry/tests/vectors'),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) ?? null;
+}
+
+function toSerdeExternalJson(val) {
+  if (val instanceof Int16Array || val instanceof Uint8Array) {
+    return Array.from(val);
+  }
+  if (Array.isArray(val)) {
+    return val.map((x) => toSerdeExternalJson(x));
+  }
+  if (val && typeof val === 'object') {
+    if ('tag' in val && 'data' in val && Object.keys(val).length === 2) {
+      return { [val.tag]: toSerdeExternalJson(val.data) };
+    }
+    if ('tag' in val && val.tag === 'SetInitialPose') {
+      const { tag, ...rest } = val;
+      return { [tag]: toSerdeExternalJson(rest) };
+    }
+    if ('kind' in val && typeof val.kind === 'string') {
+      if (val.kind === 'Polyline' || val.kind === 'Points') {
+        return { [val.kind]: toSerdeExternalJson(val.points) };
+      }
+      if (val.kind === 'Circles') {
+        return { Circles: toSerdeExternalJson(val.circles) };
+      }
+      if (val.kind === 'Text') {
+        return { Text: { x: val.x, y: val.y, text: val.text } };
+      }
+    }
+    const out = {};
+    for (const [k, v] of Object.entries(val)) {
+      out[k] = toSerdeExternalJson(v);
+    }
+    return out;
+  }
+  if (typeof val === 'number' && Number.isNaN(val)) {
+    return null;
+  }
+  return val;
+}
+
+function assertSemanticEqual(actual, expected, ctx) {
+  if (expected === null || expected === undefined) {
+    assert.equal(actual, null, `${ctx}: expected null/NaN`);
+    return;
+  }
+  if (typeof expected === 'number') {
+    assert.equal(typeof actual, 'number', `${ctx}: expected number`);
+    const tol = 1e-5 * Math.max(1, Math.abs(expected));
+    assert.ok(
+      Math.abs(actual - expected) <= tol,
+      `${ctx}: float mismatch actual=${actual} expected=${expected}`,
+    );
+    return;
+  }
+  if (typeof expected !== 'object') {
+    assert.equal(actual, expected, `${ctx}`);
+    return;
+  }
+  if (Array.isArray(expected)) {
+    assert.ok(Array.isArray(actual), `${ctx}: expected array`);
+    assert.equal(actual.length, expected.length, `${ctx}: array length mismatch`);
+    for (let i = 0; i < expected.length; i++) {
+      assertSemanticEqual(actual[i], expected[i], `${ctx}[${i}]`);
+    }
+    return;
+  }
+  assert.ok(actual && typeof actual === 'object' && !Array.isArray(actual), `${ctx}: expected object`);
+  const expKeys = Object.keys(expected).sort();
+  const actKeys = Object.keys(actual).sort();
+  assert.deepEqual(actKeys, expKeys, `${ctx}: keys mismatch`);
+  for (const k of expKeys) {
+    assertSemanticEqual(actual[k], expected[k], `${ctx}.${k}`);
+  }
+}
+
 const compiled = await esbuild.build({
   entryPoints: [path.join(webRoot, 'src/protocol/postcard.ts')],
   bundle: true,
@@ -106,7 +193,7 @@ for (const orig of v11Msgs) {
 }
 console.log('PASS v1.1 Msg roundtrip (Overlay, PointCloud3D, TfHealth)');
 
-// 2. Verify ClientMsg roundtrip (Hello, Ping, Command, Credit, SetChannels, RecordControl)
+// 2. Verify ClientMsg roundtrip
 const clientMsgs = [
   { tag: 'Hello', data: { version: 1, client: 'test-web', token: 'unicorn' } },
   { tag: 'Ping', data: { client_t: 42.125 } },
@@ -145,7 +232,45 @@ for (const cm of clientMsgs) {
 }
 console.log('PASS ClientMsg roundtrip (Hello, Ping, Command, Credit, SetChannels, RecordControl)');
 
-// 3. Verify real recording `/tmp/ur-verify/view_race.urtel` if present
+// 3. Cross-verify against Rust golden vectors (byte-for-byte + semantic JSON)
+const vecDir = resolveVectorsDir();
+if (vecDir) {
+  const bins = fs.readdirSync(vecDir).filter((f) => f.endsWith('.bin')).sort();
+  let count = 0;
+  for (const bf of bins) {
+    const raw = new Uint8Array(fs.readFileSync(path.join(vecDir, bf)));
+    const jf = bf.replace(/\.bin$/, '.json');
+    const expJson = JSON.parse(fs.readFileSync(path.join(vecDir, jf), 'utf8'));
+    if (bf.startsWith('msg_')) {
+      const dec = mod.decodeMsg(raw);
+      const reenc = mod.encodeMsg(dec);
+      assert.deepEqual(Array.from(reenc), Array.from(raw), `${bf}: wire byte mismatch`);
+      assertSemanticEqual(toSerdeExternalJson(dec), expJson, bf);
+      count++;
+    } else if (bf.startsWith('client_')) {
+      const dec = mod.decodeClientMsg(raw);
+      const reenc = mod.encodeClientMsg(dec);
+      assert.deepEqual(Array.from(reenc), Array.from(raw), `${bf}: wire byte mismatch`);
+      assertSemanticEqual(toSerdeExternalJson(dec), expJson, bf);
+      count++;
+    } else if (bf === 'file_3frames.bin') {
+      const ab = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+      const res = mod.parseUrtel(ab);
+      assert.equal(res.version, 1);
+      assert.equal(res.truncatedTail, false);
+      assert.deepEqual(
+        res.messages.map((m) => m.tag),
+        ['Meta', 'Car', 'Overlay'],
+      );
+      count++;
+    }
+  }
+  console.log(`PASS golden vectors (${vecDir}): ${count}/${bins.length} byte-exact + semantic JSON verified`);
+} else {
+  console.log('SKIP golden vectors: no ur-telemetry/tests/vectors directory found');
+}
+
+// 4. Verify real recording `/tmp/ur-verify/view_race.urtel` if present
 const samplePath = '/tmp/ur-verify/view_race.urtel';
 if (fs.existsSync(samplePath)) {
   const raw = fs.readFileSync(samplePath);
