@@ -384,3 +384,43 @@ Track A and Track B share only the contract in Sections 4–6 and touch **disjoi
 - **Phase 2:** `ur-telemetry` v1.1 (`Overlay`, `PointCloud3D` voxel quantized, `TfHealth`, `SetChannels`), WebSocket + `Credit` transport on `:7400`, dynamic ROS unsubscribe/Hz control, `ur-telemetry-wasm`, `sdk/python/ur_pit_log.py`.
 - **Phase 3:** Full Web GUI (`web/`) parity across all 4 tabs + PWA + `ur-pit-board` embedded static serving + `ur-pit-cli analyze --json`.
 - **Phase 4:** Live ROS 2 param proxy & `TUNE & MAPS` integration, `racestack` thin `ur_msgs` adapter, real-car (`unicorn3`) + Isaac Sim end-to-end validation, retire `ur-pitwall` egui window, release `ur-pit v0.2.0` on `main`.
+
+---
+
+## 9. As built (2026-12-02): changes to the contract above
+
+Agreed between Track A and Track B while implementing; the code follows these.
+
+1. **Niceness.** `ur_pit_bridge` runs at nice 15 on every thread (also threads libraries start before `main`).
+   `ur_pit_board` sets every thread to 15 **except the module spawner** (`ur-cb-spawner`): an unprivileged process
+   cannot lower its niceness again, so modules (SLAM, controller, gate) must not inherit 15. Checked: modules start at 0.
+2. **E-stop order.** `POST /api/estop` stops the module publishing `motion_topic`, then the modules feeding it outside
+   the first layer, then publishes zeros on `motion_topic` for 0.5 s (a running gate would overwrite zeros published
+   first). Synchronous; never blocked by a running action (the publisher is shared, measured 0.54 s).
+3. **Watch mode.** `manifest`: the board measures the provides of the manifest, minus Image / CompressedImage /
+   PointCloud2 unless `measure: true`. Event topics (hz 0) are measured (they carry state text). Heavy topics left out
+   and topics whose type the board was not built with count as fine (`ok`), never as missing.
+4. **Custom messages.** The nodes are built with standard messages; `ros/build.sh` with `UR_PIT_SOURCE`,
+   `UR_PIT_EXTRA_MSGS` (and `UR_PIT_MOUNT`) adds a stack's own packages so the board measures them too.
+   A stack's custom data reaches the viewer through a thin adapter that republishes standard messages
+   (racestack: `ur_pit_adapter`).
+5. **Wire.** No `ur-telemetry-wasm` for now: the web viewer decodes postcard in TypeScript, checked against
+   `ur-telemetry/tests/vectors/` (one `.bin` + `.json` per variant; the Rust test fails on any wire change).
+   WebSocket: one binary message = one postcard `Msg` / `ClientMsg`, no length prefix; text frames close; the first
+   client message is `Hello`; `Credit` counts postcard payload bytes. `SetChannels` and `RecordControl` are routed as
+   commands (`channels`, `record` in the allow list) and answered with an `Ack` (id 0).
+6. **Viewers.** `bridge.max_viewers` (default 2) and `bridge.viewer_token_required` (default true): a third viewer or
+   one without the token is refused with a reason. The board's live streams are capped at `max_viewers + 1`.
+7. **Actions.** `tier: observe` needs no token. `require_stopped`: refused above 0.05 m/s, and on `mode: real` also
+   when the speed is unknown. `deadman_ms > 0`: `POST /api/action/:id {"token", "hold": true}` at least every
+   `deadman_ms` keeps it going; silence or `{"hold": false}` sends the stop message.
+8. **Bridge status.** `ur_pit_bridge` writes `<state_dir>/bridge_status.json` each second (recording, viewers); the
+   board adds `rec`, `viewers` to `/api/lite` and the snapshot, and `link_kind` per connection.
+9. **Telemetry details.** Cars get `s`, `d` and the target speed from the raceline (`position.z` of the raceline
+   `Path` = speed). Events on `events_text` may be JSON `{"kind", "text", "value"}`. State text is sent at most 10 Hz.
+   A car-side recording starts with the latest Meta / Track / Map.
+10. **Web build.** The board serves `UR_PIT_WEB_DIR` (index fallback, `assets/` immutable, `.gz` when accepted).
+
+Verified end to end: `ros/test/fake_car.py` (standard topics), racestack's built-in simulator under `ur_pit_board`
+on the 4080s and on unicorn3 (2 laps of 18.25 s in the bridge's recording), unicorn3's real IMU without battery.
+Not yet: real driving (battery), Isaac Sim, the egui viewer's retirement, release on `main`.
