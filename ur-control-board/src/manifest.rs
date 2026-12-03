@@ -53,6 +53,10 @@ pub struct Manifest {
     /// which does not survive a new container.
     #[serde(default)]
     pub presets_dir: Option<String>,
+    /// File that keeps the choices made on the board (variables, slot variants) across restarts and reboots,
+    /// e.g. the map to localize on. Without it the file's defaults come back at every start.
+    #[serde(default)]
+    pub state_file: Option<String>,
     /// ROS 2 parameters exposed for live tuning.
     #[serde(default)]
     pub tunable_params: Vec<TunableParam>,
@@ -478,7 +482,7 @@ impl Manifest {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const M: &str = r#"
@@ -513,7 +517,7 @@ modules:
         assert!(m.impact_of_stopping(&["viz"]).is_empty());
     }
 
-    const V2: &str = r#"
+    pub(crate) const V2: &str = r#"
 board: v2 test
 mode: sim
 motion_topic: /drive

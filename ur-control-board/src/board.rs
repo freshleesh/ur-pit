@@ -109,6 +109,8 @@ pub struct Board {
     ros_window: Mutex<Option<Arc<dyn RosWindow>>>,
     pub bags: crate::bags::Bags,
     config_path: Mutex<Option<std::path::PathBuf>>,
+    /// Variables set on the command line (ur_pit_bin, token, ...): never written to the state file.
+    cli_vars: BTreeSet<String>,
     /// First value read per tunable parameter (shown as the default, used by "reset").
     param_defaults: Mutex<BTreeMap<String, Value>>,
 }
@@ -180,6 +182,8 @@ fn alive(h: TopicHealth) -> bool {
 impl Board {
     pub fn new(manifest: Manifest, topics: Arc<TopicTable>, token: String, commands: bool,
                bridge_file: Option<std::path::PathBuf>, state_dir: std::path::PathBuf) -> Self {
+        let cli_vars: BTreeSet<String> = manifest.var_overrides.keys().cloned().collect();
+        let manifest = restore_choices(manifest);
         let mut sel = BTreeSet::new();
         if let Some(p) = &bridge_file {
             if let Ok(t) = std::fs::read_to_string(p) {
@@ -220,6 +224,23 @@ impl Board {
             bags: Default::default(),
             config_path: Mutex::new(None),
             param_defaults: Mutex::new(BTreeMap::new()),
+            cli_vars,
+        }
+    }
+
+    /// Writes the variables and slot variants chosen on the board to `state_file` (if set).
+    fn save_choices(&self) {
+        let m = self.manifest();
+        let Some(f) = &m.state_file else { return };
+        let vars: BTreeMap<&String, &String> = m.var_overrides.iter().filter(|(k, _)| !self.cli_vars.contains(*k)).collect();
+        let slots: BTreeMap<&String, &String> = m.slots.iter().map(|s| (&s.id, &s.active)).collect();
+        let text = serde_json::to_string_pretty(&json!({"vars": vars, "slots": slots})).unwrap_or_default();
+        let tmp = format!("{f}.tmp");
+        if let Some(d) = std::path::Path::new(f).parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        if let Err(e) = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, f)) {
+            self.event("warn", format!("could not keep the choices in {f}: {e}"));
         }
     }
 
@@ -792,6 +813,7 @@ impl Board {
         }
         *self.man.write().unwrap() = Arc::new(next);
         self.audit("slot", json!({"slot": slot, "from": from, "to": variant, "restarted": was_running}));
+        self.save_choices();
         if was_running {
             self.command(slot, "start", true, false)?;
         }
@@ -813,6 +835,7 @@ impl Board {
             .map(|m| m.id.clone())
             .collect();
         *self.man.write().unwrap() = Arc::new(next);
+        self.save_choices();
         let mut restarted = Vec::new();
         if restart_affected {
             for id in &affected {
@@ -1230,5 +1253,60 @@ impl Board {
         std::fs::write(&path, out).map_err(|e| format!("{}: {e}", path.display()))?;
         self.audit("params_save", json!({"path": path}));
         Ok(json!({"ok": true, "path": path}))
+    }
+}
+
+/// Applies the choices kept in `state_file` (variables declared in the file, known slot variants). Anything
+/// unknown (a variable or variant removed from the file since) is skipped.
+fn restore_choices(m: Manifest) -> Manifest {
+    let Some(f) = m.state_file.clone() else { return m };
+    let Ok(text) = std::fs::read_to_string(&f) else { return m };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else {
+        eprintln!("[control_board] {f}: not JSON, ignored");
+        return m;
+    };
+    let vars: BTreeMap<String, String> = v["vars"].as_object().map(|o| {
+        o.iter().filter(|(k, _)| m.vars.contains_key(*k) && !m.var_overrides.contains_key(*k))
+            .filter_map(|(k, x)| x.as_str().map(|x| (k.clone(), x.to_string()))).collect()
+    }).unwrap_or_default();
+    let mut out = if vars.is_empty() { m } else { m.rebuild(Some(&vars), None).unwrap_or_else(|e| { eprintln!("[control_board] {f}: {e}"); m.clone() }) };
+    if let Some(o) = v["slots"].as_object() {
+        for (slot, var) in o {
+            let Some(var) = var.as_str() else { continue };
+            let ok = out.slots.iter().any(|s| &s.id == slot && s.variants.iter().any(|x| x.id == var));
+            if ok {
+                if let Ok(n) = out.rebuild(None, Some((slot, var))) {
+                    out = n;
+                }
+            }
+        }
+    }
+    eprintln!("[control_board] choices from {f}: vars {:?}", vars);
+    out
+}
+
+#[cfg(test)]
+mod choice_tests {
+    use super::*;
+
+    #[test]
+    fn choices_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("urpit-choices-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("choices.json");
+        let text = format!("state_file: {}\n{}", f.display(), crate::manifest::tests::V2);
+        let m = Manifest::with_vars(&text, &[("token".into(), "x".into())]).unwrap();
+        let b = Arc::new(Board::new(m, Arc::new(TopicTable::default()), String::new(), true, None, dir.clone()));
+        b.set_vars(&[("map".to_string(), "hall".to_string())].into_iter().collect(), false).unwrap();
+        b.select_slot("localization", "pf").unwrap();
+        let saved = std::fs::read_to_string(&f).unwrap();
+        assert!(saved.contains("hall") && saved.contains("pf") && !saved.contains("token"), "{saved}");
+        // A new board (reboot) starts with them.
+        let m2 = Manifest::with_vars(&text, &[("token".into(), "x".into())]).unwrap();
+        let b2 = Board::new(m2, Arc::new(TopicTable::default()), String::new(), true, None, dir.clone());
+        assert_eq!(b2.manifest().vars.get("map").map(String::as_str), Some("hall"));
+        assert_eq!(b2.manifest().slots[0].active, "pf");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
