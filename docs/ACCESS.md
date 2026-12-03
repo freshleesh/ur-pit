@@ -66,7 +66,13 @@ The script refuses to start until a password exists. Other setups: point the boa
 Open `https://<car>.local/` (the car runs its own certificate authority). Once per laptop, install the car's
 certificate from `http://<car>.local:7600/ca.crt`:
 
-- macOS: open the file → Keychain "System" → double-click the certificate → Trust: Always Trust.
+- macOS:
+  1. Open the file and click **Add** ("login" is enough for your own Mac; "System" for every user of it).
+
+     <img src="img/cert/macos-1-add.png" width="480" alt="macOS: add the certificate to the login keychain">
+  2. **Keychain Access** → find `Caddy Local Authority - … Root` → double-click → **Trust** →
+     "When using this certificate": **Always Trust** → close (asks for your password). Adding alone is not enough.
+  3. Quit the browser (Cmd+Q) and open `https://<car>.local/`: a lock, no warning.
 - Windows: open the file → Install Certificate → Local Machine → "Trusted Root Certification Authorities".
 - Linux (Chrome): Settings → Privacy and security → Security → Manage certificates → Authorities → Import.
 
