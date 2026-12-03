@@ -7,12 +7,12 @@ recordings_dir: /tmp/ur-pit-test/runs
 # bin, config, token: passed by the board (-p vars:=bin=...,config=...,token=...)
 vars: {bin: /w/ros/target/release, config: /w/ros/test/fake_car.yaml, token: ""}
 layers:
-  - {id: sources, name: Sources}
+  - {id: low_level, name: Low-level}
   - {id: control, name: Control}
 modules:
   - id: car
     name: Fake car
-    layer: sources
+    layer: low_level
     launch: []
     provides:
       - {topic: /odom, type: nav_msgs/msg/Odometry, hz: 50}

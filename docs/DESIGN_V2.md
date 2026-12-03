@@ -113,7 +113,7 @@ vars:                               # mutable at runtime via POST /api/vars (res
   ot_sectors: hall_v2/ot_sectors.yaml
 
 layers:
-  - { id: sources,    name: Sources }
+  - {id: low_level, name: Low-level}
   - { id: state,      name: State Estimation }
   - { id: perception, name: Detection & Prediction }
   - { id: planning,   name: Planning & State }

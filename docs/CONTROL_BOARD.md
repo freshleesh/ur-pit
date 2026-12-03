@@ -42,7 +42,7 @@ mode: sim                       # sim | real: shown on the board in large letter
 motion_topic: /vesc/ackermann_cmd   # the command that moves the car
 vars: {map: f}                  # ${map} in launch commands; override with --var map=...
 layers:                         # columns, left to right
-  - {id: sources, name: Sources}
+  - {id: low_level, name: Low-level}
   - {id: state,   name: State estimation}
   - {id: tools,   name: Tools, aside: true}   # not a column: shown apart, no arrows
 modules:

@@ -515,7 +515,7 @@ mode: sim
 motion_topic: /drive
 vars: {map: f}
 layers:
-  - {id: sources, name: Sources}
+  - {id: low_level, name: Low-level}
   - {id: state, name: State}
   - {id: control, name: Control}
 slots:
@@ -537,7 +537,7 @@ slots:
 modules:
   - id: lidar
     name: Lidar
-    layer: sources
+    layer: low_level
     launch: [sh, -c, "sleep 60"]
     provides:
       - {topic: /scan, type: sensor_msgs/msg/LaserScan, hz: 40}
