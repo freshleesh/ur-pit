@@ -370,6 +370,7 @@ export function App() {
       <main className="view-body">
         {activeTab === 'race' && (
           <RaceView
+            token={token}
             run={activeRun}
             compareRun={compareRun}
             isReplay={Boolean(replayRun)}

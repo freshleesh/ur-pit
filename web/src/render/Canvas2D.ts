@@ -28,6 +28,8 @@ export interface Canvas2DOptions {
   cam: Camera2D;
   vis: LayerVisibility;
   poseDrag: { x0: number; y0: number; x1: number; y1: number } | null;
+  /** Extra world-frame drawing (ROS display layers, TF axes), called after the cars. */
+  extra?: (ctx: CanvasRenderingContext2D, toSx: (x: number) => number, toSy: (y: number) => number, scale: number) => void;
 }
 
 interface MapCache {
@@ -349,6 +351,12 @@ export class RaceCanvas2D {
       if (now) {
         this.drawCar(ctx, now, toSx, toSy, s, baseColor, carId.toUpperCase());
       }
+    }
+
+    if (opts.extra) {
+      ctx.save();
+      opts.extra(ctx, toSx, toSy, s);
+      ctx.restore();
     }
 
     // Initial Pose click-drag arrow preview

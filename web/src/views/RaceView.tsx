@@ -1,3 +1,4 @@
+import { drawLayer, drawTfAxes, layerHz, SUPPORTED_TYPES, TfBuffer, type RosLayer } from '../render/RosLayers';
 import { useEffect, useRef, useState } from 'react';
 import { PlotsPanel } from '../components/PlotsPanel';
 import { decodeUrtelBuffer } from '../protocol/codec';
@@ -6,6 +7,8 @@ import { RaceCanvas2D, type Camera2D, type LayerVisibility } from '../render/Can
 import { PointCloud3DGL, type Camera3D } from '../render/PointCloud3DGL';
 
 interface RaceViewProps {
+  /** Login session, for the ROS display layers (live topics from the car). */
+  token?: string;
   run: TelemetryRun;
   compareRun: TelemetryRun | null;
   isReplay: boolean;
@@ -57,6 +60,30 @@ export function RaceView(props: RaceViewProps) {
 
   const [cam2d, setCam2d] = useState<Camera2D>({ x: 0, y: 0, scale: 36, follow: true });
   const [cam3d, setCam3d] = useState<Camera3D>({ yaw: -0.6, pitch: 0.52, dist: 9.5, chase: true });
+  // ROS display layers (any Path / Pose / Odometry / LaserScan / Marker topic) and TF axes, RViz-style.
+  const [layers, setLayers] = useState<RosLayer[]>([]);
+  const [showTf, setShowTf] = useState(false);
+  const [pickOpen, setPickOpen] = useState(false);
+  const [candidates, setCandidates] = useState<{ name: string; type: string }[]>([]);
+  const tf = useRef(new TfBuffer());
+  const LAYER_COLORS = ['#ff9f43', '#54a0ff', '#5cf0e0', '#ff6b9d', '#c39bff', '#f5e663'];
+  const openPicker = async () => {
+    setPickOpen((o) => !o);
+    try {
+      const j = await (await fetch(`/api/ros/graph?token=${encodeURIComponent(props.token ?? '')}`)).json();
+      setCandidates((j.topics ?? []).flatMap((t: { name: string; types: string[] }) => (SUPPORTED_TYPES.includes(t.types[0]) ? [{ name: t.name, type: t.types[0] }] : [])));
+    } catch {
+      setCandidates([]);
+    }
+  };
+  const addLayer = (name: string, type: string) => {
+    setLayers((cur) => (cur.some((l) => l.topic === name) ? cur : [...cur, { topic: name, type, color: LAYER_COLORS[cur.length % LAYER_COLORS.length], visible: true, msg: null, trail: [] }]));
+    setPickOpen(false);
+  };
+  const drawExtra = (ctx: CanvasRenderingContext2D, X: (v: number) => number, Y: (v: number) => number, sc: number) => {
+    for (const l of layers) drawLayer(ctx, X, Y, sc, l, tf.current);
+    if (showTf) drawTfAxes(ctx, X, Y, tf.current);
+  };
   const [initialPoseMode, setInitialPoseMode] = useState(false);
   const [poseDrag, setPoseDrag] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -91,6 +118,7 @@ export function RaceView(props: RaceViewProps) {
         cam: cam2d,
         vis: { ...vis, scan: vis.scan && (scanEnabled || isReplay) },
         poseDrag,
+        extra: layers.length || showTf ? drawExtra : undefined,
       });
     } else if (view3D && canvas3dRef.current) {
       renderer3d.current.draw(canvas3dRef.current, run, absT, cam3d);
@@ -227,6 +255,26 @@ export function RaceView(props: RaceViewProps) {
                   {layer}
                 </button>
               ))}
+              <button className={`chip ${showTf ? 'on' : ''}`} onClick={() => setShowTf((v) => !v)} title="TF frames as axes (x red, y green)">TF</button>
+              {layers.map((l) => (
+                <span key={l.topic} className={`chip ${l.visible ? 'on' : ''}`} style={{ borderColor: l.color, display: 'inline-flex', gap: 4, alignItems: 'center' }} title={l.missingFrame !== undefined ? `no TF from ${l.missingFrame || '(empty frame)'} to the map` : l.type}>
+                  <span style={{ color: l.color, cursor: 'pointer' }} onClick={() => setLayers((cur) => cur.map((x) => (x.topic === l.topic ? { ...x, visible: !x.visible } : x)))}>● {l.topic}{l.missingFrame !== undefined ? ' ⚠' : ''}</span>
+                  <span style={{ cursor: 'pointer', opacity: 0.7 }} onClick={() => setLayers((cur) => cur.filter((x) => x.topic !== l.topic))}>×</span>
+                </span>
+              ))}
+              <span style={{ position: 'relative' }}>
+                <button className="chip" onClick={() => void openPicker()}>+ Display</button>
+                {pickOpen && (
+                  <div className="panel" style={{ position: 'absolute', zIndex: 20, top: 26, left: 0, minWidth: 320, maxHeight: 320, overflow: 'auto', padding: 6 }}>
+                    {!candidates.length && <div style={{ fontSize: 12, opacity: 0.7 }}>no displayable topics (log in; Path, Pose, Odometry, LaserScan, Marker)</div>}
+                    {candidates.map((c) => (
+                      <div key={c.name} className="mono" style={{ fontSize: 12, padding: '3px 4px', cursor: 'pointer' }} onClick={() => addLayer(c.name, c.type)}>
+                        {c.name} <span style={{ opacity: 0.5 }}>{c.type.split('/').pop()}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </span>
             </>
           )}
 
@@ -285,6 +333,11 @@ export function RaceView(props: RaceViewProps) {
           )}
         </div>
 
+        {(layers.length > 0 || showTf) && <TopicFeed token={props.token ?? ''} topic="/tf" hz={30} onMsg={(m, t) => tf.current.add(m, false, t)} />}
+        {(layers.length > 0 || showTf) && <TopicFeed token={props.token ?? ''} topic="/tf_static" hz={0} onMsg={(m, t) => tf.current.add(m, true, t)} />}
+        {layers.map((l) => (
+          <TopicFeed key={l.topic} token={props.token ?? ''} topic={l.topic} hz={layerHz(l.type)} onMsg={(m) => { l.msg = m; }} />
+        ))}
         <div className="canvas-wrap">
           {!view3D ? (
             <canvas
@@ -439,4 +492,37 @@ export function RaceView(props: RaceViewProps) {
       <PlotsPanel run={run} t={absT} tick={tick} />
     </div>
   );
+}
+
+/** Subscribes one topic while mounted (the car's subscription ends with it) and hands messages to onMsg. */
+function TopicFeed(props: { token: string; topic: string; hz: number; onMsg: (msg: unknown, t: number) => void }) {
+  const cb = useRef(props.onMsg);
+  cb.current = props.onMsg;
+  useEffect(() => {
+    let es: EventSource | null = null;
+    let timer = 0;
+    let alive = true;
+    const open = () => {
+      es = new EventSource(`/api/ros/watch?topic=${encodeURIComponent(props.topic)}&hz=${props.hz}&arrays=0&token=${encodeURIComponent(props.token)}`);
+      es.onmessage = (e) => {
+        try {
+          const v = JSON.parse(e.data);
+          cb.current(v.msg, v.t);
+        } catch {
+          /* ignore */
+        }
+      };
+      es.onerror = () => {
+        es?.close();
+        if (alive) timer = window.setTimeout(open, 3000);
+      };
+    };
+    open();
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+      es?.close();
+    };
+  }, [props.token, props.topic, props.hz]);
+  return null;
 }
