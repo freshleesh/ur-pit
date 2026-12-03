@@ -392,6 +392,28 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
                 Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
             }
         }
+        ("POST", ["api", "tune_lock"]) => {
+            // {"token", "on": bool}: parameters cannot change while on (kept across restarts with state_file).
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            if !token_ok(&body) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "log in first"}));
+            }
+            b.set_tune_lock(body["on"].as_bool().unwrap_or(true));
+            json_resp(&mut s, 200, &json!({"ok": true, "tune_locked": b.tune_locked()}))
+        }
+        ("POST", ["api", "presets", name, "delete"]) => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            if !token_ok(&body) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
+            }
+            match preset_path(b, name).and_then(|p| std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))) {
+                Ok(()) => {
+                    b.event("info", format!("preset {name} deleted"));
+                    json_resp(&mut s, 200, &json!({"ok": true}))
+                }
+                Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
+            }
+        }
         ("POST", ["api", "lock"]) => {
             // {"token", "on": bool}. Unlocking needs a login like locking.
             let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));

@@ -466,6 +466,7 @@ export function App() {
             token={token}
             carSpeed={currentSpeed}
             tfHealth={activeRun.tfHealth}
+            tuneLocked={Boolean(lite?.tune_locked)}
             onRefreshStatic={() => void refreshStatic()}
             onLoadReplayRun={(r) => {
               setReplayRun(r);

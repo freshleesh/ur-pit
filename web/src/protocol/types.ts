@@ -390,6 +390,8 @@ export interface BoardLite {
   };
   /** Race lock: the board refuses every command except E-STOP and unlock. */
   locked?: boolean;
+  /** Tuning lock: parameters cannot change. */
+  tune_locked?: boolean;
 }
 
 export interface BoardEvent {
@@ -476,7 +478,7 @@ export interface MapTool {
   id: string;
   name: string;
   description?: string;
-  inputs: { id: string; label?: string; kind: 'name' | 'map' | 'float'; default?: number | string; min?: number; max?: number }[];
+  inputs: { id: string; label?: string; kind: 'name' | 'map' | 'float'; default?: number | string | null; min?: number; max?: number }[];
 }
 
 export interface RecordingEntry {

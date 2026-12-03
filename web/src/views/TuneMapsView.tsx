@@ -13,6 +13,8 @@ interface TuneMapsViewProps {
   onRefreshStatic: () => void;
   onLoadReplayRun: (run: TelemetryRun) => void;
   onToast: (msg: string) => void;
+  /** Tuning lock (board POST /api/tune_lock): parameters cannot change. */
+  tuneLocked?: boolean;
 }
 
 export function TuneMapsView({
@@ -24,7 +26,81 @@ export function TuneMapsView({
   onRefreshStatic,
   onLoadReplayRun,
   onToast,
+  tuneLocked,
 }: TuneMapsViewProps) {
+  const [presets, setPresets] = useState<string[]>([]);
+  const [presetSel, setPresetSel] = useState('');
+  const [presetName, setPresetName] = useState('');
+  const loadPresets = async () => {
+    try {
+      const r = await fetch(`/api/presets?token=${encodeURIComponent(token)}`);
+      const j = await r.json();
+      if (r.ok) {
+        setPresets(j.presets ?? []);
+        setPresetSel((cur) => (cur && (j.presets ?? []).includes(cur) ? cur : (j.presets ?? [])[0] ?? ''));
+      }
+    } catch {
+      /* offline */
+    }
+  };
+  useEffect(() => {
+    void loadPresets();
+  }, [token]);
+  const post = async (url: string, body: object) => {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, ...body }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(j.error || `HTTP ${r.status}`);
+    return j;
+  };
+  const savePresetAs = async () => {
+    const name = presetName.trim();
+    if (!/^[A-Za-z0-9_.-]+$/.test(name)) return onToast('Preset names use letters, digits, - _ .');
+    // The current values of the tuning list, grouped by node (ros2 param load format on the car).
+    const byNode: Record<string, Record<string, number | boolean | string>> = {};
+    for (const p of params) {
+      if (p.value === undefined || p.value === null) continue;
+      (byNode[p.node] ??= {})[p.param] = p.value as number | boolean | string;
+    }
+    if (!Object.keys(byNode).length) return onToast('No values to save: start the tuned nodes first');
+    if (presets.includes(name) && !window.confirm(`Replace preset ${name}?`)) return;
+    try {
+      await post(`/api/presets/${encodeURIComponent(name)}`, { params: byNode });
+      onToast(`Preset ${name} saved`);
+      setPresetName('');
+      setPresetSel(name);
+      void loadPresets();
+    } catch (e) {
+      onToast(`Save failed: ${(e as Error).message}`);
+    }
+  };
+  const loadPreset = async () => {
+    if (!presetSel) return;
+    try {
+      await post(`/api/presets/${encodeURIComponent(presetSel)}/apply`, {});
+      onToast(`Preset ${presetSel} loaded`);
+      void loadAll();
+    } catch (e) {
+      onToast(`Load failed: ${(e as Error).message}`);
+    }
+  };
+  const deletePreset = async () => {
+    if (!presetSel || !window.confirm(`Delete preset ${presetSel}?`)) return;
+    try {
+      await post(`/api/presets/${encodeURIComponent(presetSel)}/delete`, {});
+      onToast(`Preset ${presetSel} deleted`);
+      void loadPresets();
+    } catch (e) {
+      onToast(`Delete failed: ${(e as Error).message}`);
+    }
+  };
+  const toggleTuneLock = async () => {
+    try {
+      await post('/api/tune_lock', { on: !tuneLocked });
+      onToast(tuneLocked ? 'Tuning unlocked' : 'Tuning locked');
+    } catch (e) {
+      onToast(`Lock failed: ${(e as Error).message}`);
+    }
+  };
   const [maps, setMaps] = useState<MapCatalog | null>(null);
   const [vars, setVars] = useState<Record<string, string>>(() => staticInfo?.vars ?? {});
   const [restartAffected, setRestartAffected] = useState(true);
@@ -33,6 +109,8 @@ export function TuneMapsView({
   const [recordings, setRecordings] = useState<RecordingEntry[]>([]);
 
   const loadAll = async () => {
+    // Maps first: they answer at once, the parameters may wait for nodes that are not running.
+    board.getMaps().then(setMaps, () => undefined);
     const [mRes, vRes, pRes, rRes] = await Promise.allSettled([
       board.getMaps(),
       board.getVars(),
@@ -108,15 +186,6 @@ export function TuneMapsView({
     }
   };
 
-  const savePreset = async () => {
-    try {
-      const res = await board.saveParams(token);
-      onToast(`Preset saved${res.path ? `: ${res.path}` : ''}`);
-    } catch (err) {
-      onToast(`Save failed: ${(err as Error).message}`);
-    }
-  };
-
   const loadCarRecording = async (recName: string) => {
     try {
       const resp = await fetch(board.recordingUrl(recName));
@@ -157,8 +226,8 @@ export function TuneMapsView({
                     setVars({
                       ...vars,
                       map: e.target.value,
-                      raceline: m?.racelines[0] || vars.raceline,
-                      ot_sectors: m?.ot_sectors[0] || vars.ot_sectors,
+                      ...('raceline' in vars ? { raceline: m?.racelines[0] || vars.raceline } : {}),
+                      ...('ot_sectors' in vars ? { ot_sectors: m?.ot_sectors[0] || vars.ot_sectors } : {}),
                     });
                   }}
                 >
@@ -172,7 +241,14 @@ export function TuneMapsView({
                 </select>
               </label>
 
-              <label style={{ display: 'grid', gridTemplateColumns: '110px 1fr', alignItems: 'center', gap: 8 }}>
+              {Object.entries(vars).filter(([k]) => !['map', 'raceline', 'ot_sectors'].includes(k)).map(([k, v]) => (
+                <label key={k} style={{ display: 'grid', gridTemplateColumns: '110px 1fr', alignItems: 'center', gap: 8 }}>
+                  <span style={{ color: 'var(--dim)' }} className="mono">{k}</span>
+                  <input className="input mono" value={v} onChange={(e) => setVars({ ...vars, [k]: e.target.value })} />
+                </label>
+              ))}
+
+              {'raceline' in vars && <label style={{ display: 'grid', gridTemplateColumns: '110px 1fr', alignItems: 'center', gap: 8 }}>
                 <span style={{ color: 'var(--dim)' }}>Raceline</span>
                 <select
                   className="input mono"
@@ -185,9 +261,9 @@ export function TuneMapsView({
                     </option>
                   ))}
                 </select>
-              </label>
+              </label>}
 
-              <label style={{ display: 'grid', gridTemplateColumns: '110px 1fr', alignItems: 'center', gap: 8 }}>
+              {'ot_sectors' in vars && <label style={{ display: 'grid', gridTemplateColumns: '110px 1fr', alignItems: 'center', gap: 8 }}>
                 <span style={{ color: 'var(--dim)' }}>OT Sectors</span>
                 <select
                   className="input mono"
@@ -200,7 +276,7 @@ export function TuneMapsView({
                     </option>
                   ))}
                 </select>
-              </label>
+              </label>}
 
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--dim)' }}>
@@ -301,14 +377,40 @@ export function TuneMapsView({
           <div className="panel-head">
             <span>Live ROS 2 Parameter Tuning</span>
             <div style={{ display: 'flex', gap: 6 }}>
-              <button className="btn" onClick={() => void resetAllParams()}>
+              <button className="btn" disabled={!!tuneLocked} onClick={() => void resetAllParams()}>
                 Reset Defaults
               </button>
-              <button className="btn primary" onClick={() => void savePreset()}>
-                Save Preset
+              <button
+                className={`btn ${tuneLocked ? 'active' : ''}`}
+                style={{ borderColor: tuneLocked ? '#ffb15c' : undefined, color: tuneLocked ? '#ffb15c' : undefined }}
+                title={tuneLocked ? 'Tuning is locked: no parameter can change (also not from presets or the ROS tab). Click to unlock.' : 'Lock tuning so nothing changes by accident'}
+                onClick={() => void toggleTuneLock()}
+              >
+                {tuneLocked ? 'LOCKED' : 'Lock'}
               </button>
             </div>
           </div>
+
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', margin: '0 0 8px' }}>
+            <span style={{ color: 'var(--dim)', fontSize: 12 }}>Preset</span>
+            <select className="input mono" value={presetSel} onChange={(e) => setPresetSel(e.target.value)} style={{ minWidth: 140 }}>
+              {presets.length ? presets.map((n) => <option key={n} value={n}>{n}</option>) : <option value="">(none saved)</option>}
+            </select>
+            <button className="btn primary" disabled={!presetSel || !!tuneLocked} onClick={() => void loadPreset()} title="Set every parameter of the preset (the car stopped, except live ones)">
+              Load
+            </button>
+            <button className="btn" disabled={!presetSel} onClick={() => void deletePreset()}>
+              Delete
+            </button>
+            <span style={{ flex: 1 }} />
+            <input className="input mono" placeholder="name, e.g. mode1" value={presetName} onChange={(e) => setPresetName(e.target.value)} style={{ width: 150 }} />
+            <button className="btn" disabled={!presetName.trim()} onClick={() => void savePresetAs()} title="Save the current values of this list under a name">
+              Save as
+            </button>
+          </div>
+          {tuneLocked && (
+            <div style={{ color: '#ffb15c', fontSize: 12, marginBottom: 6 }}>Tuning is locked: values cannot change until unlocked.</div>
+          )}
 
           <table className="tbl">
             <thead>
@@ -342,6 +444,7 @@ export function TuneMapsView({
                         {typeof cur === 'number' && typeof p.min === 'number' && typeof p.max === 'number' && (
                           <input
                             type="range"
+                            disabled={!!tuneLocked}
                             min={p.min}
                             max={p.max}
                             step={p.step ?? 0.05}
@@ -354,6 +457,7 @@ export function TuneMapsView({
                         )}
                         <input
                           type="number"
+                          disabled={!!tuneLocked}
                           className="input mono"
                           style={{ width: 70 }}
                           step={p.step ?? 0.05}
@@ -372,7 +476,7 @@ export function TuneMapsView({
                     <td>
                       <button
                         className="btn"
-                        disabled={locked}
+                        disabled={locked || !!tuneLocked}
                         onClick={() => void applyParam(p.id, cur)}
                       >
                         Apply
@@ -436,7 +540,7 @@ function MapToolsPanel(props: { tools: MapTool[]; maps: MapCatalog | null; token
   const [vals, setVals] = useState<Record<string, Record<string, string>>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [out, setOut] = useState<{ tool: string; ok: boolean; text: string } | null>(null);
-  const val = (t: MapTool, id: string, def?: number | string) => vals[t.id]?.[id] ?? (def !== undefined ? String(def) : '');
+  const val = (t: MapTool, id: string, def?: number | string | null) => vals[t.id]?.[id] ?? (def !== undefined && def !== null ? String(def) : '');
   const set = (t: MapTool, id: string, v: string) => setVals((cur) => ({ ...cur, [t.id]: { ...(cur[t.id] ?? {}), [id]: v } }));
   const run = async (t: MapTool) => {
     const inputs: Record<string, string | number> = {};

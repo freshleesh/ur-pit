@@ -115,6 +115,8 @@ pub struct Board {
     /// Race lock: every command is refused except E-STOP and unlock (`<state_dir>/race_lock` while on, so the
     /// bridge refuses its commands too and a board restart keeps it).
     lock_file: std::path::PathBuf,
+    /// Tuning lock: parameters cannot change (set, presets, ROS set_parameters) until unlocked; kept in state_file.
+    tune_lock: std::sync::atomic::AtomicBool,
     /// First value read per tunable parameter (shown as the default, used by "reset").
     param_defaults: Mutex<BTreeMap<String, Value>>,
 }
@@ -187,6 +189,8 @@ impl Board {
     pub fn new(manifest: Manifest, topics: Arc<TopicTable>, token: String, commands: bool,
                bridge_file: Option<std::path::PathBuf>, state_dir: std::path::PathBuf) -> Self {
         let cli_vars: BTreeSet<String> = manifest.var_overrides.keys().cloned().collect();
+        let tune_locked = manifest.state_file.as_ref().and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|v| v["tune_lock"] == true);
         let manifest = restore_choices(manifest);
         let mut sel = BTreeSet::new();
         if let Some(p) = &bridge_file {
@@ -232,6 +236,7 @@ impl Board {
             cli_vars,
             vitals: Default::default(),
             lock_file,
+            tune_lock: std::sync::atomic::AtomicBool::new(tune_locked),
         }
     }
 
@@ -259,6 +264,17 @@ impl Board {
         m.vars.iter().filter(|(k, _)| !self.cli_vars.contains(*k)).map(|(k, v)| (k.clone(), v.clone())).collect()
     }
 
+    pub fn tune_locked(&self) -> bool {
+        self.tune_lock.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn set_tune_lock(&self, on: bool) {
+        self.tune_lock.store(on, std::sync::atomic::Ordering::Relaxed);
+        self.save_choices();
+        self.audit("tune_lock", json!({"on": on}));
+        self.event("info", format!("tuning lock {}", if on { "ON: parameters cannot change" } else { "off" }));
+    }
+
     pub fn locked(&self) -> bool {
         self.lock_file.exists()
     }
@@ -277,7 +293,7 @@ impl Board {
         let Some(f) = &m.state_file else { return };
         let vars: BTreeMap<&String, &String> = m.var_overrides.iter().filter(|(k, _)| !self.cli_vars.contains(*k)).collect();
         let slots: BTreeMap<&String, &String> = m.slots.iter().map(|s| (&s.id, &s.active)).collect();
-        let text = serde_json::to_string_pretty(&json!({"vars": vars, "slots": slots})).unwrap_or_default();
+        let text = serde_json::to_string_pretty(&json!({"vars": vars, "slots": slots, "tune_lock": self.tune_locked()})).unwrap_or_default();
         let tmp = format!("{f}.tmp");
         if let Some(d) = std::path::Path::new(f).parent() {
             let _ = std::fs::create_dir_all(d);
@@ -758,6 +774,9 @@ impl Board {
         if self.locked() {
             out["locked"] = json!(true);
         }
+        if self.tune_locked() {
+            out["tune_locked"] = json!(true);
+        }
         out
     }
 
@@ -1164,9 +1183,19 @@ impl Board {
         let manifest = self.manifest();
         let sink = self.param_sink.lock().unwrap().clone();
         let mut defaults = self.param_defaults.lock().unwrap();
+        // A node that does not answer (not running) is asked once, not once per parameter: each try waits
+        // up to 3 s, and seven parameters of a stopped controller kept the page waiting 21 s.
+        let mut dead: BTreeMap<String, String> = BTreeMap::new();
         let list: Vec<Value> = manifest.tunable_params.iter().map(|p| {
             let mut v = serde_json::to_value(p).unwrap_or(json!({}));
-            let cur = sink.as_ref().map(|s| s.get(&p.node, &p.param));
+            let cur = sink.as_ref().map(|s| match dead.get(&p.node) {
+                Some(e) => Err(e.clone()),
+                None => s.get(&p.node, &p.param).inspect_err(|e| {
+                    if e.contains("no answer") {
+                        dead.insert(p.node.clone(), e.clone());
+                    }
+                }),
+            });
             match cur {
                 Some(Ok(x)) => {
                     defaults.entry(p.id.clone()).or_insert_with(|| x.clone());
@@ -1206,6 +1235,9 @@ impl Board {
     pub fn param_change_ok(&self, node: &str, names: &[String]) -> Result<(), String> {
         if !self.commands {
             return Err("commands are disabled on this board (read-only)".into());
+        }
+        if self.tune_locked() {
+            return Err("tuning is locked: unlock it in TUNE & MAPS first".into());
         }
         let m = self.manifest();
         let norm = |n: &str| format!("/{}", n.trim_start_matches('/'));
@@ -1255,6 +1287,9 @@ impl Board {
     pub fn set_params(&self, updates: &[(String, Value)]) -> Result<Value, String> {
         if !self.commands {
             return Err("commands are disabled on this board (read-only)".into());
+        }
+        if self.tune_locked() {
+            return Err("tuning is locked: unlock it in TUNE & MAPS first".into());
         }
         let manifest = self.manifest();
         let sink = self.param_sink.lock().unwrap().clone().ok_or("parameters need the ROS node")?;
