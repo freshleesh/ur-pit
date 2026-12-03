@@ -75,6 +75,10 @@ ur status    # 켜져 있는지, 비밀번호가 있는지, 열 주소
      바꾸기 전에는 "이 루트 인증서는 신뢰되지 않음"으로 보입니다:
 
      <img src="img/cert/macos-2-untrusted.png" width="560" alt="macOS: 로그인 키체인의 Caddy 루트, 아직 신뢰 안 됨">
+
+     항상 신뢰로 바꾸고 창을 닫은 뒤 비밀번호를 입력합니다:
+
+     <img src="img/cert/macos-3-always-trust.png" width="480" alt="macOS: 신뢰, 이 인증서 사용 시: 항상 신뢰">
   3. 브라우저를 완전히 종료(Cmd+Q)하고 `https://<차>.local/`을 열면 경고 없이 자물쇠가 보입니다.
 - Windows: 파일 열기 → 인증서 설치 → 로컬 컴퓨터 → "신뢰할 수 있는 루트 인증 기관"
 - Linux(Chrome): 설정 → 개인정보 및 보안 → 보안 → 인증서 관리 → 기관 → 가져오기

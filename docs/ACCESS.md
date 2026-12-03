@@ -76,6 +76,10 @@ certificate from `http://<car>.local:7600/ca.crt`:
      Before that it shows "This root certificate is not trusted":
 
      <img src="img/cert/macos-2-untrusted.png" width="560" alt="macOS: the Caddy root in the login keychain, not trusted yet">
+
+     Set it to Always Trust, then close the window and enter your password:
+
+     <img src="img/cert/macos-3-always-trust.png" width="480" alt="macOS: Trust, When using this certificate: Always Trust">
   3. Quit the browser (Cmd+Q) and open `https://<car>.local/`: a lock, no warning.
 - Windows: open the file → Install Certificate → Local Machine → "Trusted Root Certification Authorities".
 - Linux (Chrome): Settings → Privacy and security → Security → Manage certificates → Authorities → Import.
