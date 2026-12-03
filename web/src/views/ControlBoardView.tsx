@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BoardClient } from '../protocol/clients';
+import { unmeasured } from '../protocol/types';
 import type {
   BoardLite,
   BoardSnapshot,
@@ -307,7 +308,7 @@ export function ControlBoardView({ board, staticInfo, lite, token, onRefreshStat
                         <span>{health}</span>
                         <span>
                           {m.provides
-                            .map((p, idx) => `${lm?.pr[idx] ?? 0}/${p.hz || 1}Hz`)
+                            .map((p, idx) => (unmeasured(p) ? `—/${p.hz || 1}Hz` : `${lm?.pr[idx] ?? 0}/${p.hz || 1}Hz`))
                             .join(' ')}
                         </span>
                       </div>
@@ -391,7 +392,7 @@ export function ControlBoardView({ board, staticInfo, lite, token, onRefreshStat
                     <tr key={p.topic}>
                       <td>{p.topic}</td>
                       <td>
-                        {liteById.get(selectedMod.id)?.pr[idx] ?? 0} / {p.hz || 1} Hz
+                        {unmeasured(p) ? 'not measured (heavy topic; measure: true in the manifest)' : `${liteById.get(selectedMod.id)?.pr[idx] ?? 0} / ${p.hz || 1} Hz`}
                       </td>
                     </tr>
                   ))}

@@ -6,6 +6,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+# The terminal's WebSocket (accept key, frames).
+ur-telemetry = { path = "../ur-telemetry" }
 serde.workspace = true
 serde_json.workspace = true
 # MIT OR Apache-2.0. The module manifest is YAML (docs/CONTROL_BOARD.md).

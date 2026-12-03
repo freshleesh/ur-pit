@@ -15,6 +15,8 @@ import { BridgeView } from './views/BridgeView';
 import { ControlBoardView } from './views/ControlBoardView';
 import { RaceView } from './views/RaceView';
 import { TuneMapsView } from './views/TuneMapsView';
+import { lazy, Suspense } from 'react';
+const TerminalView = lazy(() => import('./views/TerminalView').then((m) => ({ default: m.TerminalView })));
 
 const DEFAULT_CHANNELS: ChannelConfig = {
   core: { enabled: true, max_hz: 50 },
@@ -425,6 +427,12 @@ export function App() {
             onUpdateChannels={pushChannels}
             onToast={showToast}
           />
+        )}
+
+        {activeTab === 'term' && (
+          <Suspense fallback={<div style={{ padding: 16 }}>loading…</div>}>
+            <TerminalView token={token} enabled={Boolean(staticInfo?.terminal)} />
+          </Suspense>
         )}
 
         {activeTab === 'tune' && (

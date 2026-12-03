@@ -55,6 +55,14 @@ struct Req {
     body: Vec<u8>,
     /// The browser accepts gzip (`Accept-Encoding`).
     gzip: bool,
+    /// Every header, names in lower case.
+    headers: Vec<(String, String)>,
+}
+
+impl Req {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
 }
 
 fn read_req(s: &mut TcpStream) -> std::io::Result<Option<Req>> {
@@ -69,12 +77,14 @@ fn read_req(s: &mut TcpStream) -> std::io::Result<Option<Req>> {
     let target = it.next().unwrap_or("/").to_string();
     let mut len = 0usize;
     let mut gzip = false;
+    let mut headers = Vec::new();
     loop {
         let mut h = String::new();
         if r.read_line(&mut h)? == 0 || h == "\r\n" || h == "\n" {
             break;
         }
         if let Some((k, v)) = h.split_once(':') {
+            headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
             if k.trim().eq_ignore_ascii_case("content-length") {
                 len = v.trim().parse().unwrap_or(0).min(1 << 20);
             } else if k.trim().eq_ignore_ascii_case("accept-encoding") {
@@ -89,7 +99,7 @@ fn read_req(s: &mut TcpStream) -> std::io::Result<Option<Req>> {
         let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
         (k.to_string(), v.to_string())
     }).collect();
-    Ok(Some(Req { method, path: path.to_string(), query, body, gzip }))
+    Ok(Some(Req { method, path: path.to_string(), query, body, gzip, headers }))
 }
 
 fn respond(s: &mut TcpStream, code: u16, ctype: &str, body: &[u8]) -> std::io::Result<()> {
@@ -276,6 +286,21 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
                 std::thread::sleep(Duration::from_millis(500));
             }
             Ok(())
+        }
+        ("GET", ["api", "term"]) => {
+            let loopback = s.peer_addr().map(|a| a.ip().is_loopback()).unwrap_or(false);
+            if let Err(e) = crate::terminal::transport_ok(loopback, req.header("x-ur-https") == Some("1")) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": e}));
+            }
+            let Some(key) = req.header("sec-websocket-key") else {
+                return json_resp(&mut s, 400, &json!({"ok": false, "error": "WebSocket upgrade expected"}));
+            };
+            write!(s, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+                   ur_telemetry::ws::accept_key(key))?;
+            let who = req.header("x-forwarded-for").map(String::from)
+                .unwrap_or_else(|| s.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default());
+            let bb = b.clone();
+            crate::terminal::serve(s, |t| b.check_token(t), move |lvl, msg| bb.event(lvl, msg), who)
         }
         ("GET", ["ca.crt"]) => match crate::ca_cert_file().and_then(|f| std::fs::read(f).ok()) {
             Some(pem) => {

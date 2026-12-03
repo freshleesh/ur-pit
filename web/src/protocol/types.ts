@@ -253,6 +253,15 @@ export interface TopicSpec {
   type: string;
   hz: number;
   latched?: boolean;
+  /** Heavy types (point clouds, images) are measured only with `measure: true` in the manifest. */
+  measure?: boolean;
+}
+
+const HEAVY_TYPES = ['sensor_msgs/msg/Image', 'sensor_msgs/msg/CompressedImage', 'sensor_msgs/msg/PointCloud2'];
+
+/** The board does not subscribe to this topic, so its rate is unknown (not 0). */
+export function unmeasured(t: TopicSpec): boolean {
+  return !t.measure && HEAVY_TYPES.includes(t.type);
 }
 
 export interface ModuleSpec {
@@ -341,6 +350,8 @@ export interface BoardStatic {
   /** Port of the car's HTTPS front end, if it has one; its CA is at /ca.crt when `ca_cert`. */
   https_port?: number | null;
   ca_cert?: boolean;
+  /** The board offers a shell at /api/term (over HTTPS, after login). */
+  terminal?: boolean;
   bridge_channels?: Partial<ChannelConfig> | null;
 }
 

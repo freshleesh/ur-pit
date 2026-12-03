@@ -357,6 +357,41 @@ fn run() -> R<()> {
                             }
                         });
                     })
+                } else if ty == "sensor_msgs/msg/PointCloud2" {
+                    // Large messages through r2r's raw subscription arrived as nothing (a 520 KB Mid-360 cloud measured
+                    // 0 Hz while it ran at 10 Hz, 2026-12-03); typed subscriptions receive them.
+                    node.subscribe::<r2r::sensor_msgs::msg::PointCloud2>(name, qos).map(|mut st| {
+                        let _ = sp.spawn_local(async move {
+                            while let Some(m) = st.next().await {
+                                if !a.get() {
+                                    break;
+                                }
+                                t.record(&n, m.data.len() + 64);
+                            }
+                        });
+                    })
+                } else if ty == "sensor_msgs/msg/Image" {
+                    node.subscribe::<r2r::sensor_msgs::msg::Image>(name, qos).map(|mut st| {
+                        let _ = sp.spawn_local(async move {
+                            while let Some(m) = st.next().await {
+                                if !a.get() {
+                                    break;
+                                }
+                                t.record(&n, m.data.len() + 64);
+                            }
+                        });
+                    })
+                } else if ty == "sensor_msgs/msg/CompressedImage" {
+                    node.subscribe::<r2r::sensor_msgs::msg::CompressedImage>(name, qos).map(|mut st| {
+                        let _ = sp.spawn_local(async move {
+                            while let Some(m) = st.next().await {
+                                if !a.get() {
+                                    break;
+                                }
+                                t.record(&n, m.data.len() + 64);
+                            }
+                        });
+                    })
                 } else {
                     node.subscribe_raw(name, &ty, qos).map(|mut st| {
                         let _ = sp.spawn_local(async move {

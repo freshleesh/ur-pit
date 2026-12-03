@@ -52,6 +52,12 @@ pub fn handshake<S: Read + Write>(s: &mut S) -> io::Result<String> {
     Ok(path)
 }
 
+/// `Sec-WebSocket-Accept` for a client's `Sec-WebSocket-Key` (RFC 6455), for servers that parse the request
+/// themselves (the control board's terminal).
+pub fn accept_key(key: &str) -> String {
+    base64(&sha1(format!("{}{GUID}", key.trim()).as_bytes()))
+}
+
 /// Header of an unmasked server → client binary message carrying `len` bytes.
 pub fn binary_header(len: usize, out: &mut Vec<u8>) {
     out.push(0x82); // FIN + binary

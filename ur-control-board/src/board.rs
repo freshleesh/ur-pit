@@ -607,6 +607,7 @@ impl Board {
             "commands": self.commands, "token_required": !self.token.is_empty() || self.auth.enabled(), "password_login": self.auth.enabled(),
             // HTTPS in front of the board (UR_PIT_HTTPS_PORT, e.g. Caddy); the viewer offers it and the CA at /ca.crt.
             "https_port": crate::https_port(), "ca_cert": crate::ca_cert_file().is_some(),
+            "terminal": crate::terminal::enabled(),
         })
     }
 
