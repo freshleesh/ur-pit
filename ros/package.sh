@@ -24,7 +24,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 DEST=${UR_PIT_HOME:-$HOME/ur-pit}
 mkdir -p "$DEST/bin" "$DEST/web"
-cp bin/* "$DEST/bin/"
+# New files beside the old ones, then rename: works while the old binaries run ("text file busy" otherwise).
+for f in bin/*; do cp "$f" "$DEST/bin/.$(basename "$f").new" && mv -f "$DEST/bin/.$(basename "$f").new" "$DEST/bin/$(basename "$f")"; done
 rm -rf "$DEST/web.new" && cp -r web "$DEST/web.new" && rm -rf "$DEST/web" && mv "$DEST/web.new" "$DEST/web"
 echo "installed $(basename "$PWD") into $DEST (restart the board to use it)"
 INS
