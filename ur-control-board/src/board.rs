@@ -235,6 +235,24 @@ impl Board {
         }
     }
 
+    /// Runs a map tool (manifest `map_tools`) with checked inputs; audited.
+    pub fn run_tool(&self, id: &str, inputs: &Value) -> Result<Value, String> {
+        if !self.commands {
+            return Err("commands are disabled on this board (read-only)".into());
+        }
+        let m = self.manifest();
+        let t = m.map_tools.iter().find(|t| t.id == id).ok_or_else(|| format!("unknown tool {id}"))?.clone();
+        if t.require_stopped {
+            self.stopped(&t.name)?;
+        }
+        let values = crate::tools::check_inputs(&t, inputs, m.maps_dir.as_deref())?;
+        self.event("info", format!("{}: started {:?}", t.name, values));
+        let r = crate::tools::run(&t, &values, &m.vars, m.maps_dir.as_deref());
+        self.audit("tool", json!({"tool": id, "inputs": values, "ok": r["ok"]}));
+        self.event(if r["ok"] == true { "info" } else { "warn" }, format!("{}: {}", t.name, if r["ok"] == true { "done" } else { "failed" }));
+        Ok(r)
+    }
+
     pub fn locked(&self) -> bool {
         self.lock_file.exists()
     }
@@ -669,6 +687,7 @@ impl Board {
             "board": manifest.board, "mode": manifest.mode, "host": self.host,
             "motion_topic": manifest.motion_topic, "layers": manifest.layers,
             "modules": modules, "edges": edges, "actions": manifest.actions, "links": manifest.links,
+            "map_tools": manifest.map_tools,
             "commands": self.commands, "token_required": !self.token.is_empty() || self.auth.enabled(), "password_login": self.auth.enabled(),
             // HTTPS in front of the board (UR_PIT_HTTPS_PORT, e.g. Caddy); the viewer offers it and the CA at /ca.crt.
             "https_port": crate::https_port(), "ca_cert": crate::ca_cert_file().is_some(),
@@ -1011,7 +1030,11 @@ impl Board {
                         }
                     }
                 }
-                maps.push(json!({"name": name, "racelines": racelines, "ot_sectors": ot}));
+                let has = |f: &str| e.path().join(f).exists();
+                maps.push(json!({"name": name, "racelines": racelines, "ot_sectors": ot,
+                    // What the map can be used for: localizing (SLAM .pbstream) and driving (raceline + sectors).
+                    "localize": has(&format!("{name}.pbstream")) || has(&format!("{name}.yaml")),
+                    "drive": has("global_waypoints.json") && has("speed_scaling.yaml") && has("ot_sectors.yaml")}));
             }
         }
         json!({"maps_dir": dir, "maps": maps, "vars": manifest.vars})

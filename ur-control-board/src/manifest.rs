@@ -60,6 +60,9 @@ pub struct Manifest {
     /// Battery voltage and free disk in the header (crate::vitals).
     #[serde(default)]
     pub vitals: Option<crate::vitals::VitalsConfig>,
+    /// Commands for the map workflow (save the SLAM map, make a raceline), run from TUNE & MAPS.
+    #[serde(default)]
+    pub map_tools: Vec<crate::tools::MapTool>,
     /// ROS 2 parameters exposed for live tuning.
     #[serde(default)]
     pub tunable_params: Vec<TunableParam>,

@@ -20,6 +20,7 @@ pub mod server;
 pub mod supervisor;
 pub mod topics;
 pub mod vitals;
+pub mod tools;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

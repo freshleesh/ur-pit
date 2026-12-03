@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { BoardClient } from '../protocol/clients';
 import { decodeUrtelBuffer } from '../protocol/codec';
 import { TelemetryRun } from '../protocol/store';
-import type { BoardStatic, MapCatalog, RecordingEntry, TfHealth, TunableParam } from '../protocol/types';
+import type { BoardStatic, MapCatalog, MapTool, RecordingEntry, TfHealth, TunableParam } from '../protocol/types';
 
 interface TuneMapsViewProps {
   board: BoardClient;
@@ -165,6 +165,8 @@ export function TuneMapsView({
                   {maps.maps.map((m) => (
                     <option key={m.name} value={m.name}>
                       {m.name}
+                      {m.drive === false ? ' (no raceline yet)' : ''}
+                      {m.localize === false ? ' (no SLAM map)' : ''}
                     </option>
                   ))}
                 </select>
@@ -245,6 +247,10 @@ export function TuneMapsView({
             <div style={{ color: 'var(--dim)' }}>Connect to ur-pit-board to edit runtime vars and maps.</div>
           )}
         </div>
+
+        {(staticInfo?.map_tools?.length ?? 0) > 0 && (
+          <MapToolsPanel tools={staticInfo!.map_tools!} maps={maps} token={token} onDone={() => void loadAll()} onToast={onToast} />
+        )}
 
         <div className="panel">
           <div className="panel-head">
@@ -420,6 +426,85 @@ export function TuneMapsView({
             </tbody>
           </table>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/** Manifest map_tools: e.g. "Save SLAM map as" and "Clean map + raceline", run on the car. */
+function MapToolsPanel(props: { tools: MapTool[]; maps: MapCatalog | null; token: string; onDone: () => void; onToast: (m: string) => void }) {
+  const [vals, setVals] = useState<Record<string, Record<string, string>>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [out, setOut] = useState<{ tool: string; ok: boolean; text: string } | null>(null);
+  const val = (t: MapTool, id: string, def?: number | string) => vals[t.id]?.[id] ?? (def !== undefined ? String(def) : '');
+  const set = (t: MapTool, id: string, v: string) => setVals((cur) => ({ ...cur, [t.id]: { ...(cur[t.id] ?? {}), [id]: v } }));
+  const run = async (t: MapTool) => {
+    const inputs: Record<string, string | number> = {};
+    for (const i of t.inputs) {
+      const v = val(t, i.id, i.kind === 'map' ? props.maps?.maps[0]?.name : i.default);
+      inputs[i.id] = i.kind === 'float' ? Number(v) : v;
+    }
+    setBusy(t.id);
+    setOut(null);
+    try {
+      const r = await fetch(`/api/tools/${encodeURIComponent(t.id)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: props.token, inputs }) });
+      const j = await r.json();
+      setOut({ tool: t.name, ok: Boolean(j.ok), text: [j.error, j.output].filter(Boolean).join('\n') || (j.ok ? 'done' : 'failed') });
+      props.onToast(`${t.name}: ${j.ok ? 'done' : 'failed'}`);
+      props.onDone();
+    } catch (e) {
+      setOut({ tool: t.name, ok: false, text: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <div className="panel">
+      <div className="panel-head">
+        <span>Map tools</span>
+        <span className="tag">run on the car</span>
+      </div>
+      <div style={{ display: 'grid', gap: 10 }}>
+        {props.tools.map((t) => (
+          <div key={t.id} style={{ display: 'grid', gap: 6, borderTop: '1px solid rgba(39,51,77,0.5)', paddingTop: 8 }}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <b style={{ minWidth: 170 }}>{t.name}</b>
+              {t.inputs.map((i) => (
+                <label key={i.id} style={{ display: 'flex', gap: 4, alignItems: 'center', fontSize: 12 }}>
+                  <span style={{ color: 'var(--dim)' }}>{i.label || i.id}</span>
+                  {i.kind === 'map' ? (
+                    <select className="input mono" value={val(t, i.id, props.maps?.maps[0]?.name)} onChange={(e) => set(t, i.id, e.target.value)}>
+                      {(props.maps?.maps ?? []).map((m) => <option key={m.name} value={m.name}>{m.name}</option>)}
+                    </select>
+                  ) : (
+                    <input
+                      className="input mono"
+                      style={{ width: i.kind === 'float' ? 70 : 160 }}
+                      type={i.kind === 'float' ? 'number' : 'text'}
+                      step={i.kind === 'float' ? 0.05 : undefined}
+                      min={i.min}
+                      max={i.max}
+                      placeholder={i.kind === 'name' ? 'e.g. hall_0312' : undefined}
+                      value={val(t, i.id, i.default)}
+                      onChange={(e) => set(t, i.id, e.target.value)}
+                    />
+                  )}
+                </label>
+              ))}
+              <button className="btn primary" disabled={busy !== null} onClick={() => void run(t)}>
+                {busy === t.id ? 'Running…' : 'Run'}
+              </button>
+            </div>
+            {t.description && <div style={{ fontSize: 11, color: 'var(--dim)' }}>{t.description}</div>}
+          </div>
+        ))}
+        {out && (
+          <pre className="mono" style={{ margin: 0, maxHeight: 220, overflow: 'auto', fontSize: 11, whiteSpace: 'pre-wrap', color: out.ok ? undefined : '#ff9a9a' }}>
+            {out.tool}: {out.ok ? 'done' : 'failed'}
+            {'\n'}
+            {out.text}
+          </pre>
+        )}
       </div>
     </div>
   );

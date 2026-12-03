@@ -330,6 +330,7 @@ export interface TunableParam {
 
 export interface BoardStatic {
   board: string;
+  map_tools?: MapTool[];
   mode?: 'sim' | 'real' | string;
   host?: string;
   motion_topic?: string | null;
@@ -463,8 +464,19 @@ export interface MapCatalog {
     name: string;
     racelines: string[];
     ot_sectors: string[];
+    /** Has a SLAM map to localize on / a raceline and sectors to drive. */
+    localize?: boolean;
+    drive?: boolean;
   }[];
   vars: Record<string, string>;
+}
+
+/** Manifest `map_tools`: a command run on the car with checked inputs. */
+export interface MapTool {
+  id: string;
+  name: string;
+  description?: string;
+  inputs: { id: string; label?: string; kind: 'name' | 'map' | 'float'; default?: number | string; min?: number; max?: number }[];
 }
 
 export interface RecordingEntry {

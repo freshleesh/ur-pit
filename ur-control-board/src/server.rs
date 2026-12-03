@@ -381,6 +381,17 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
         return json_resp(&mut s, 423, &json!({"ok": false, "error": "race lock is on: only E-STOP works (unlock on the board first)"}));
     }
     match (req.method.as_str(), parts.as_slice()) {
+        ("POST", ["api", "tools", id]) => {
+            // {"token", "inputs": {...}}: runs a map tool; answers when it ends (up to its timeout).
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            if !token_ok(&body) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "log in first"}));
+            }
+            match b.run_tool(id, &body["inputs"]) {
+                Ok(v) => json_resp(&mut s, 200, &v),
+                Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
+            }
+        }
         ("POST", ["api", "lock"]) => {
             // {"token", "on": bool}. Unlocking needs a login like locking.
             let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
