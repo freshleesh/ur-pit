@@ -253,6 +253,12 @@ impl Board {
         Ok(r)
     }
 
+    /// The variables viewers may see: those of the file, not the ones set on the command line (the bridge
+    /// token, paths), which /api/lite, /api/maps and /api/static would otherwise show to anyone on the network.
+    pub fn public_vars(&self, m: &Manifest) -> BTreeMap<String, String> {
+        m.vars.iter().filter(|(k, _)| !self.cli_vars.contains(*k)).map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
     pub fn locked(&self) -> bool {
         self.lock_file.exists()
     }
@@ -744,7 +750,7 @@ impl Board {
             out["slots"] = json!(man.slots.iter().map(|s| (s.id.clone(), s.active.clone())).collect::<BTreeMap<_, _>>());
         }
         if !man.vars.is_empty() {
-            out["vars"] = json!(man.vars);
+            out["vars"] = json!(self.public_vars(&man));
         }
         if let Some(v) = man.vitals.as_ref().and_then(|c| self.vitals.lite(c)) {
             out["vit"] = v;
@@ -982,7 +988,7 @@ impl Board {
             "drive_chain": st["motion"],
             "slots": manifest.slots.iter().map(|s| json!({"id": s.id, "active": s.active,
                 "variants": s.variants.iter().map(|v| &v.id).collect::<Vec<_>>()})).collect::<Vec<_>>(),
-            "vars": manifest.vars,
+            "vars": self.public_vars(&manifest),
             "running": running,
             "unhealthy": unhealthy,
             "recent_events": recent,
@@ -996,7 +1002,7 @@ impl Board {
         let ws_port = manifest.bridge.as_ref().and_then(|b| b["ws_port"].as_u64()).unwrap_or(7400);
         json!({
             "slots": manifest.slots,
-            "vars": manifest.vars,
+            "vars": self.public_vars(&manifest),
             "tunable_params": manifest.tunable_params,
             "ws_port": ws_port,
             "watch_mode": manifest.watch_mode,
@@ -1037,7 +1043,7 @@ impl Board {
                     "drive": has("global_waypoints.json") && has("speed_scaling.yaml") && has("ot_sectors.yaml")}));
             }
         }
-        json!({"maps_dir": dir, "maps": maps, "vars": manifest.vars})
+        json!({"maps_dir": dir, "maps": maps, "vars": self.public_vars(&manifest)})
     }
 
     /// Folder of the car-side recordings.
@@ -1348,6 +1354,7 @@ mod choice_tests {
         let b = Arc::new(Board::new(m, Arc::new(TopicTable::default()), String::new(), true, None, dir.clone()));
         b.set_vars(&[("map".to_string(), "hall".to_string())].into_iter().collect(), false).unwrap();
         b.select_slot("localization", "pf").unwrap();
+        assert!(!b.lite()["vars"].as_object().unwrap().contains_key("token"), "command-line vars stay private");
         let saved = std::fs::read_to_string(&f).unwrap();
         assert!(saved.contains("hall") && saved.contains("pf") && !saved.contains("token"), "{saved}");
         // A new board (reboot) starts with them.

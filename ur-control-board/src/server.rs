@@ -835,7 +835,7 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
             b.auth.logout(body["token"].as_str().unwrap_or(""));
             json_resp(&mut s, 200, &json!({"ok": true}))
         }
-        ("GET", ["api", "vars"]) => json_resp(&mut s, 200, &json!({"vars": b.manifest().vars})),
+        ("GET", ["api", "vars"]) => json_resp(&mut s, 200, &json!({"vars": b.public_vars(&b.manifest())})),
         ("POST", ["api", "vars"]) => {
             let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
             if !b.check_token(body["token"].as_str().unwrap_or("")) {
