@@ -62,6 +62,37 @@ export function RaceView(props: RaceViewProps) {
   const [cam3d, setCam3d] = useState<Camera3D>({ yaw: -0.6, pitch: 0.52, dist: 9.5, chase: true });
   // ROS display layers (any Path / Pose / Odometry / LaserScan / Marker topic) and TF axes, RViz-style.
   const [layers, setLayers] = useState<RosLayer[]>([]);
+  // Map tools: goal (drag a direction -> PoseStamped), waypoints (clicks -> Path / CSV), measure (two clicks).
+  const [tool, setTool] = useState<'none' | 'goal' | 'wp' | 'measure'>('none');
+  const [goalTopic, setGoalTopic] = useState('/goal_pose');
+  const [wpTopic, setWpTopic] = useState('/waypoints');
+  const [wps, setWps] = useState<[number, number][]>([]);
+  const [measure, setMeasure] = useState<[number, number][]>([]);
+  const [toolMsg, setToolMsg] = useState('');
+  const quat = (yaw: number) => ({ x: 0, y: 0, z: Math.sin(yaw / 2), w: Math.cos(yaw / 2) });
+  const publish = async (topic: string, type: string, msg: unknown) => {
+    const r = await fetch('/api/ros/publish', { method: 'POST', body: JSON.stringify({ token: props.token ?? '', topic, type, msg }) });
+    const j = await r.json();
+    setToolMsg(j.ok ? `published on ${topic}` : `${topic}: ${j.error}`);
+  };
+  const stamp = () => { const t = Date.now() / 1000; return { sec: Math.floor(t), nanosec: Math.floor((t % 1) * 1e9) }; };
+  const sendGoal = (x: number, y: number, yaw: number) =>
+    void publish(goalTopic, 'geometry_msgs/msg/PoseStamped', { header: { frame_id: 'map', stamp: stamp() }, pose: { position: { x, y, z: 0 }, orientation: quat(yaw) } });
+  const sendWaypoints = () =>
+    void publish(wpTopic, 'nav_msgs/msg/Path', {
+      header: { frame_id: 'map', stamp: stamp() },
+      poses: wps.map(([x, y], i) => {
+        const n = wps[Math.min(i + 1, wps.length - 1)], p = wps[Math.max(i - 1, 0)];
+        const yaw = Math.atan2(n[1] - p[1], n[0] - p[0]);
+        return { header: { frame_id: 'map', stamp: stamp() }, pose: { position: { x, y, z: 0 }, orientation: quat(yaw) } };
+      }),
+    });
+  const downloadWaypoints = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([['x_m,y_m', ...wps.map(([x, y]) => `${x.toFixed(3)},${y.toFixed(3)}`)].join('\n')], { type: 'text/csv' }));
+    a.download = 'waypoints.csv';
+    a.click();
+  };
   const [showTf, setShowTf] = useState(false);
   const [pickOpen, setPickOpen] = useState(false);
   const [candidates, setCandidates] = useState<{ name: string; type: string }[]>([]);
@@ -83,6 +114,32 @@ export function RaceView(props: RaceViewProps) {
   const drawExtra = (ctx: CanvasRenderingContext2D, X: (v: number) => number, Y: (v: number) => number, sc: number) => {
     for (const l of layers) drawLayer(ctx, X, Y, sc, l, tf.current);
     if (showTf) drawTfAxes(ctx, X, Y, tf.current);
+    if (wps.length) {
+      ctx.strokeStyle = '#f5e663';
+      ctx.fillStyle = '#f5e663';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      wps.forEach(([x, y], i) => (i ? ctx.lineTo(X(x), Y(y)) : ctx.moveTo(X(x), Y(y))));
+      ctx.stroke();
+      ctx.font = '11px monospace';
+      wps.forEach(([x, y], i) => { ctx.beginPath(); ctx.arc(X(x), Y(y), 4, 0, Math.PI * 2); ctx.fill(); ctx.fillText(String(i + 1), X(x) + 5, Y(y) - 5); });
+    }
+    if (measure.length) {
+      ctx.strokeStyle = '#5cf0e0';
+      ctx.fillStyle = '#5cf0e0';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      measure.forEach(([x, y], i) => (i ? ctx.lineTo(X(x), Y(y)) : ctx.moveTo(X(x), Y(y))));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      measure.forEach(([x, y]) => { ctx.beginPath(); ctx.arc(X(x), Y(y), 4, 0, Math.PI * 2); ctx.fill(); });
+      if (measure.length === 2) {
+        const [[x0, y0], [x1, y1]] = measure;
+        ctx.font = '12px monospace';
+        ctx.fillText(`${Math.hypot(x1 - x0, y1 - y0).toFixed(2)} m · ${((Math.atan2(y1 - y0, x1 - x0) * 180) / Math.PI).toFixed(1)}°`, X((x0 + x1) / 2) + 6, Y((y0 + y1) / 2) - 6);
+      }
+    }
   };
   const [initialPoseMode, setInitialPoseMode] = useState(false);
   const [poseDrag, setPoseDrag] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
@@ -100,6 +157,7 @@ export function RaceView(props: RaceViewProps) {
 
   const dragState = useRef<{
     active: boolean;
+    goal?: boolean;
     mode?: 'pan' | 'rotate';
     lastX: number;
     lastY: number;
@@ -118,7 +176,7 @@ export function RaceView(props: RaceViewProps) {
         cam: cam2d,
         vis: { ...vis, scan: vis.scan && (scanEnabled || isReplay) },
         poseDrag,
-        extra: layers.length || showTf ? drawExtra : undefined,
+        extra: layers.length || showTf || wps.length || measure.length ? drawExtra : undefined,
       });
     } else if (view3D && canvas3dRef.current) {
       renderer3d.current.draw(canvas3dRef.current, run, absT, cam3d);
@@ -275,6 +333,14 @@ export function RaceView(props: RaceViewProps) {
                   </div>
                 )}
               </span>
+              <span className="chip" style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                tools:
+                {(['goal', 'wp', 'measure'] as const).map((t) => (
+                  <span key={t} style={{ cursor: 'pointer', fontWeight: tool === t ? 800 : 400, textDecoration: tool === t ? 'underline' : 'none' }} onClick={() => setTool((cur) => (cur === t ? 'none' : t))}>
+                    {t === 'goal' ? 'Goal' : t === 'wp' ? 'Waypoints' : 'Measure'}
+                  </span>
+                ))}
+              </span>
             </>
           )}
 
@@ -346,6 +412,14 @@ export function RaceView(props: RaceViewProps) {
               onPointerDown={(e) => {
                 e.currentTarget.setPointerCapture(e.pointerId);
                 if (e.button === 1) e.preventDefault(); // no auto-scroll on middle click
+                if (tool !== 'none' && e.button === 0) {
+                  const [wx, wy] = screenToWorld2D(e.clientX, e.clientY);
+                  if (tool === 'wp') { setWps((w) => [...w, [wx, wy]]); return; }
+                  if (tool === 'measure') { setMeasure((m) => (m.length >= 2 ? [[wx, wy]] : [...m, [wx, wy]])); return; }
+                  dragState.current = { active: true, lastX: e.clientX, lastY: e.clientY, poseStart: { wx, wy }, goal: true };
+                  setPoseDrag({ x0: wx, y0: wy, x1: wx, y1: wy });
+                  return;
+                }
                 if (initialPoseMode && e.button === 0) {
                   const [wx, wy] = screenToWorld2D(e.clientX, e.clientY);
                   dragState.current = { active: true, lastX: e.clientX, lastY: e.clientY, poseStart: { wx, wy } };
@@ -381,7 +455,11 @@ export function RaceView(props: RaceViewProps) {
               }}
               onPointerUp={(e) => {
                 if (!dragState.current.active) return;
-                if (dragState.current.poseStart) {
+                if (dragState.current.poseStart && dragState.current.goal) {
+                  const [wx, wy] = screenToWorld2D(e.clientX, e.clientY);
+                  const ps = dragState.current.poseStart;
+                  sendGoal(ps.wx, ps.wy, Math.atan2(wy - ps.wy, wx - ps.wx));
+                } else if (dragState.current.poseStart) {
                   const [wx, wy] = screenToWorld2D(e.clientX, e.clientY);
                   const ps = dragState.current.poseStart;
                   const yaw = Math.atan2(wy - ps.wy, wx - ps.wx);
@@ -390,6 +468,7 @@ export function RaceView(props: RaceViewProps) {
                   setInitialPoseMode(false);
                 }
                 dragState.current.active = false;
+                dragState.current.goal = false;
                 dragState.current.poseStart = undefined;
                 setPoseDrag(null);
               }}
@@ -440,6 +519,30 @@ export function RaceView(props: RaceViewProps) {
             />
           )}
 
+          {tool !== 'none' && (
+            <div className="panel mono" style={{ position: 'absolute', right: 10, top: 10, zIndex: 5, padding: 8, fontSize: 12, display: 'grid', gap: 6, minWidth: 250 }}>
+              {tool === 'goal' && (<>
+                <div>Goal: drag on the map (position, then direction)</div>
+                <input className="input mono" value={goalTopic} onChange={(e) => setGoalTopic(e.target.value)} />
+              </>)}
+              {tool === 'wp' && (<>
+                <div>Waypoints: click to add ({wps.length})</div>
+                <input className="input mono" value={wpTopic} onChange={(e) => setWpTopic(e.target.value)} />
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button className="btn" disabled={!wps.length} onClick={sendWaypoints}>Publish Path</button>
+                  <button className="btn" disabled={!wps.length} onClick={downloadWaypoints}>CSV</button>
+                  <button className="btn" onClick={() => setWps((w) => w.slice(0, -1))}>Undo</button>
+                  <button className="btn" onClick={() => setWps([])}>Clear</button>
+                </div>
+              </>)}
+              {tool === 'measure' && (<>
+                <div>Measure: click two points</div>
+                {measure.length === 2 && <div>{Math.hypot(measure[1][0] - measure[0][0], measure[1][1] - measure[0][1]).toFixed(3)} m</div>}
+                {measure.map(([x, y], i) => <div key={i}>P{i + 1}: ({x.toFixed(2)}, {y.toFixed(2)})</div>)}
+              </>)}
+              {toolMsg && <div style={{ opacity: 0.8 }}>{toolMsg}</div>}
+            </div>
+          )}
           <div className="hud-overlay mono">
             <div className="hud-chip">
               {run.label} · {run.cars.size} car(s)

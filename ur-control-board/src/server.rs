@@ -485,6 +485,28 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
                 Err(e) => json_resp(&mut s, 500, &json!({"ok": false, "error": e})),
             }
         }
+        // ---- map tools publish goals / waypoints: geometry types only, never a drive command ----
+        ("POST", ["api", "ros", "publish"]) => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            if !token_ok(&body) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
+            }
+            let (topic, ty) = (body["topic"].as_str().unwrap_or(""), body["type"].as_str().unwrap_or(""));
+            const ALLOWED: [&str; 4] = ["geometry_msgs/msg/PoseStamped", "geometry_msgs/msg/PointStamped", "geometry_msgs/msg/PoseArray", "nav_msgs/msg/Path"];
+            let motion = b.manifest().motion_topic.clone().unwrap_or_default();
+            let low = topic.to_ascii_lowercase();
+            if !ALLOWED.contains(&ty) || topic.is_empty() || topic == motion || low.contains("cmd") || low.contains("ackermann") {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": format!("map tools publish only {} and never on drive-command topics", ALLOWED.join(", "))}));
+            }
+            match b.ros_window().map(|w| w.publish(topic, ty, body["msg"].clone())) {
+                Some(Ok(())) => {
+                    b.event("info", format!("published {ty} on {topic}"));
+                    json_resp(&mut s, 200, &json!({"ok": true}))
+                }
+                Some(Err(e)) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
+                None => json_resp(&mut s, 503, &json!({"ok": false, "error": "no ROS window on this board"})),
+            }
+        }
         ("POST", ["api", "ros", "call"]) => {
             let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
             if !token_ok(&body) {

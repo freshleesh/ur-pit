@@ -122,6 +122,8 @@ pub trait RosWindow: Send + Sync {
     /// (`{"t", "hz", "bps", "size", "msg"}`).
     /// Arrays longer than `array_limit` are shortened (`{"_len", "_head"}`); 0 = never.
     fn watch(&self, topic: &str, max_hz: f64, array_limit: usize) -> Result<std::sync::mpsc::Receiver<Value>, String>;
+    /// Publishes one JSON message (map tools: goals, waypoints).
+    fn publish(&self, topic: &str, msg_type: &str, msg: Value) -> Result<(), String>;
     /// Calls a service with a JSON request; waits up to `timeout`.
     fn call(&self, service: &str, srv_type: &str, request: Value, timeout: Duration) -> Result<Value, String>;
 }

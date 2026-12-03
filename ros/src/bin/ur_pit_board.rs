@@ -95,6 +95,7 @@ enum WinReq {
     Graph(mpsc::Sender<Result<Value, String>>),
     Watch { topic: String, hz: f64, limit: usize, out: mpsc::SyncSender<Value>, reply: mpsc::Sender<Result<(), String>> },
     Call { service: String, ty: String, req: Value, reply: mpsc::Sender<Result<Value, String>> },
+    Publish { topic: String, ty: String, msg: Value, reply: mpsc::Sender<Result<(), String>> },
 }
 
 struct RosWin {
@@ -120,6 +121,11 @@ impl ur_control_board::board::RosWindow for RosWin {
         self.send(WinReq::Watch { topic: topic.into(), hz: max_hz, limit: array_limit, out, reply: tx })?;
         r.recv_timeout(Duration::from_secs(3)).map_err(|_| "no answer from the ROS thread".to_string())??;
         Ok(rx)
+    }
+    fn publish(&self, topic: &str, msg_type: &str, msg: Value) -> Result<(), String> {
+        let (tx, rx) = mpsc::channel();
+        self.send(WinReq::Publish { topic: topic.into(), ty: msg_type.into(), msg, reply: tx })?;
+        rx.recv_timeout(Duration::from_secs(3)).map_err(|_| "no answer from the ROS thread".to_string())?
     }
     fn call(&self, service: &str, srv_type: &str, request: Value, timeout: Duration) -> Result<Value, String> {
         let (tx, rx) = mpsc::channel();
@@ -275,6 +281,7 @@ fn run() -> R<()> {
     let mut subs: BTreeMap<String, Rc<std::cell::Cell<bool>>> = BTreeMap::new();
     let mut failed: BTreeSet<String> = BTreeSet::new();
     let mut publishers: BTreeMap<String, r2r::PublisherUntyped> = BTreeMap::new();
+    let mut win_pubs: BTreeMap<String, r2r::PublisherUntyped> = BTreeMap::new();
     let mut get_clients: BTreeMap<String, r2r::Client<r2r::rcl_interfaces::srv::GetParameters::Service>> = BTreeMap::new();
     let mut set_clients: BTreeMap<String, r2r::Client<r2r::rcl_interfaces::srv::SetParameters::Service>> = BTreeMap::new();
     if let Some(t) = &odom_topic {
@@ -392,6 +399,21 @@ fn run() -> R<()> {
                             let _ = reply.send(Err(format!("{topic}: {e}")));
                         }
                     }
+                }
+                WinReq::Publish { topic, ty, msg, reply } => {
+                    let key = format!("{topic}|{ty}");
+                    if !win_pubs.contains_key(&key) {
+                        match node.create_publisher_untyped(&topic, &ty, QosProfile::default()) {
+                            Ok(p) => {
+                                win_pubs.insert(key.clone(), p);
+                            }
+                            Err(e) => {
+                                let _ = reply.send(Err(format!("{topic} ({ty}): {e}")));
+                                continue;
+                            }
+                        }
+                    }
+                    let _ = reply.send(win_pubs[&key].publish(msg).map_err(|e| format!("{topic}: {e} (fields must match {ty})")));
                 }
                 WinReq::Call { service, ty, req, reply } => match node.create_client_untyped(&service, &ty, QosProfile::default()) {
                     Ok(client) => match client.request(req) {
