@@ -1103,6 +1103,35 @@ impl Board {
 
     /// Validates bounds and the motion interlock, then sets each parameter. All or nothing is
     /// not possible over ROS; the reply lists what was set.
+    /// Refuses when the car moves (> 0.05 m/s), and on a real car when its speed is unknown.
+    pub fn stopped(&self, what: &str) -> Result<(), String> {
+        let v = self.param_sink.lock().unwrap().as_ref().and_then(|p| p.speed());
+        if v.is_some_and(|v| v.abs() > 0.05) {
+            return Err(format!("{what} needs the car stopped (moving at {:.2} m/s)", v.unwrap_or(0.0)));
+        }
+        if v.is_none() && self.manifest().mode.as_deref() == Some("real") {
+            return Err(format!("{what} needs the car stopped, and its speed is unknown (no odometry)"));
+        }
+        Ok(())
+    }
+
+    /// Generic parameter change (inspector, presets): only with the car stopped, except parameters the manifest
+    /// lists as tunable while moving.
+    pub fn param_change_ok(&self, node: &str, names: &[String]) -> Result<(), String> {
+        if !self.commands {
+            return Err("commands are disabled on this board (read-only)".into());
+        }
+        let m = self.manifest();
+        let norm = |n: &str| format!("/{}", n.trim_start_matches('/'));
+        let all_moving_ok = !names.is_empty()
+            && names.iter().all(|n| m.tunable_params.iter().any(|p| p.allow_while_moving && norm(&p.node) == norm(node) && &p.param == n));
+        if all_moving_ok { Ok(()) } else { self.stopped(&format!("changing parameters of {node}")) }
+    }
+
+    pub fn presets_dir(&self) -> std::path::PathBuf {
+        self.manifest().presets_dir.clone().map(std::path::PathBuf::from).unwrap_or_else(|| self.sup.dir().join("presets"))
+    }
+
     pub fn set_params(&self, updates: &[(String, Value)]) -> Result<Value, String> {
         if !self.commands {
             return Err("commands are disabled on this board (read-only)".into());

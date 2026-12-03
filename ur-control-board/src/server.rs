@@ -218,6 +218,69 @@ impl Drop for StreamGuard {
     }
 }
 
+fn preset_path(b: &Board, name: &str) -> Result<std::path::PathBuf, String> {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) || name.starts_with('.') {
+        return Err("preset names use letters, digits, - _ .".into());
+    }
+    Ok(b.presets_dir().join(format!("{name}.yaml")))
+}
+
+/// `{node: {param: value}}` from a preset file (`{node: {ros__parameters: {...}}}`).
+fn preset_read(b: &Board, name: &str) -> Result<Value, String> {
+    let p = preset_path(b, name)?;
+    let y: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?).map_err(|e| e.to_string())?;
+    let j: Value = serde_json::to_value(y).map_err(|e| e.to_string())?;
+    let mut out = serde_json::Map::new();
+    for (node, v) in j.as_object().cloned().unwrap_or_default() {
+        out.insert(node, v["ros__parameters"].clone());
+    }
+    Ok(Value::Object(out))
+}
+
+fn preset_write(b: &Board, name: &str, params: &Value) -> Result<String, String> {
+    let p = preset_path(b, name)?;
+    let obj = params.as_object().ok_or("params must be {node: {param: value}}")?;
+    let mut file = serde_json::Map::new();
+    for (node, ps) in obj {
+        file.insert(format!("/{}", node.trim_start_matches('/')), json!({"ros__parameters": ps}));
+    }
+    std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+    let text = serde_yaml::to_string(&Value::Object(file)).map_err(|e| e.to_string())?;
+    std::fs::write(&p, format!("# ur-pit parameter preset; also loads with: ros2 param load <node> {name}.yaml\n{text}")).map_err(|e| e.to_string())?;
+    Ok(p.display().to_string())
+}
+
+/// ROS ParameterValue (rcl_interfaces) from a JSON value.
+fn param_value(v: &Value) -> Value {
+    match v {
+        Value::Bool(x) => json!({"type": 1, "bool_value": x}),
+        Value::Number(n) if n.is_i64() || n.is_u64() => json!({"type": 2, "integer_value": n.as_i64().unwrap_or(0)}),
+        Value::Number(n) => json!({"type": 3, "double_value": n.as_f64().unwrap_or(0.0)}),
+        Value::String(x) => json!({"type": 4, "string_value": x}),
+        Value::Array(a) if a.iter().all(|x| x.is_boolean()) => json!({"type": 6, "bool_array_value": a}),
+        Value::Array(a) if a.iter().all(|x| x.is_i64()) => json!({"type": 7, "integer_array_value": a}),
+        Value::Array(a) if a.iter().all(|x| x.is_number()) => json!({"type": 8, "double_array_value": a}),
+        Value::Array(a) => json!({"type": 9, "string_array_value": a.iter().map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string())).collect::<Vec<_>>()}),
+        _ => json!({"type": 0}),
+    }
+}
+
+fn preset_apply(b: &Board, name: &str) -> Result<Value, String> {
+    let w = b.ros_window().ok_or("no ROS window on this board")?;
+    let params = preset_read(b, name)?;
+    let mut applied = serde_json::Map::new();
+    for (node, ps) in params.as_object().cloned().unwrap_or_default() {
+        let ps = ps.as_object().cloned().unwrap_or_default();
+        let names: Vec<String> = ps.keys().cloned().collect();
+        b.param_change_ok(&node, &names)?;
+        let req = json!({"parameters": ps.iter().map(|(k, v)| json!({"name": k, "value": param_value(v)})).collect::<Vec<_>>()});
+        let r = w.call(&format!("{node}/set_parameters"), "rcl_interfaces/srv/SetParameters", req, Duration::from_secs(5))?;
+        applied.insert(node.clone(), r["results"].clone());
+    }
+    b.event("info", format!("preset {name} applied"));
+    Ok(Value::Object(applied))
+}
+
 /// Topics watched through the ROS window right now (each is one subscription on the car).
 static WATCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 const MAX_WATCHES: usize = 12;
@@ -384,6 +447,13 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
             let (Some(svc), Some(ty)) = (body["service"].as_str(), body["type"].as_str()) else {
                 return json_resp(&mut s, 400, &json!({"ok": false, "error": "service and type are required"}));
             };
+            // Parameter changes through the generic call obey the same rule as the parameter screen.
+            if let Some(node) = svc.strip_suffix("/set_parameters").or_else(|| svc.strip_suffix("/set_parameters_atomically")) {
+                let names: Vec<String> = body["request"]["parameters"].as_array().map(|a| a.iter().filter_map(|p| p["name"].as_str().map(String::from)).collect()).unwrap_or_default();
+                if let Err(e) = b.param_change_ok(node, &names) {
+                    return json_resp(&mut s, 403, &json!({"ok": false, "error": e}));
+                }
+            }
             match b.ros_window().map(|w| w.call(svc, ty, body["request"].clone(), Duration::from_secs(5))) {
                 Some(Ok(v)) => {
                     b.event("info", format!("service call {svc} ({ty})"));
@@ -391,6 +461,48 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
                 }
                 Some(Err(e)) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
                 None => json_resp(&mut s, 503, &json!({"ok": false, "error": "no ROS window on this board"})),
+            }
+        }
+        // ---- parameter presets: <presets_dir>/<name>.yaml in `ros2 param load` format ----
+        ("GET", ["api", "presets"]) => {
+            if !b.view_ok(&q("token").unwrap_or_default()) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "log in first"}));
+            }
+            let dir = b.presets_dir();
+            let mut names: Vec<String> = std::fs::read_dir(&dir).map(|rd| rd.flatten().filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".yaml")).map(String::from)).collect()).unwrap_or_default();
+            names.sort();
+            json_resp(&mut s, 200, &json!({"dir": dir, "presets": names}))
+        }
+        ("GET", ["api", "presets", name]) => {
+            if !b.view_ok(&q("token").unwrap_or_default()) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "log in first"}));
+            }
+            match preset_read(b, name) {
+                Ok(v) => json_resp(&mut s, 200, &json!({"name": name, "params": v})),
+                Err(e) => json_resp(&mut s, 404, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", ["api", "presets", name]) => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            if !token_ok(&body) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
+            }
+            match preset_write(b, name, &body["params"]) {
+                Ok(p) => {
+                    b.event("info", format!("preset {name} saved"));
+                    json_resp(&mut s, 200, &json!({"ok": true, "file": p}))
+                }
+                Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", ["api", "presets", name, "apply"]) => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            if !token_ok(&body) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
+            }
+            match preset_apply(b, name) {
+                Ok(v) => json_resp(&mut s, 200, &json!({"ok": true, "applied": v})),
+                Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
             }
         }
         ("GET", ["api", "term"]) => {

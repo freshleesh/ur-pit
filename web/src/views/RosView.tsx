@@ -48,7 +48,8 @@ export function RosView(props: { token: string }) {
         {sub === 'topics' && <TopicsPanel token={props.token} onPlot={addSeries} />}
         {sub === 'plot' && <PlotPanel token={props.token} series={series} setSeries={setSeries} />}
         {sub === 'logs' && <LogsPanel token={props.token} />}
-        {sub !== 'topics' && sub !== 'plot' && sub !== 'logs' && <div className="panel" style={{ padding: 16 }}>Coming next.</div>}
+        {sub === 'params' && <ParamsPanel token={props.token} />}
+        {sub === 'nodes' && <div className="panel" style={{ padding: 16 }}>Coming next.</div>}
       </div>
     </div>
   );
@@ -533,6 +534,200 @@ function LogsPanel(props: { token: string }) {
             )}
           </div>
         ))}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- parameters
+
+interface PV {
+  type: number;
+  bool_value?: boolean;
+  integer_value?: number;
+  double_value?: number;
+  string_value?: string;
+  bool_array_value?: boolean[];
+  integer_array_value?: number[];
+  double_array_value?: number[];
+  string_array_value?: string[];
+}
+const PTYPES = ['unset', 'bool', 'int', 'double', 'string', 'bytes', 'bool[]', 'int[]', 'double[]', 'string[]'];
+
+function pvToJs(v: PV): unknown {
+  switch (v.type) {
+    case 1: return v.bool_value;
+    case 2: return v.integer_value;
+    case 3: return v.double_value;
+    case 4: return v.string_value;
+    case 6: return v.bool_array_value;
+    case 7: return v.integer_array_value;
+    case 8: return v.double_array_value;
+    case 9: return v.string_array_value;
+    default: return null;
+  }
+}
+
+function jsToPv(type: number, text: string): PV | string {
+  try {
+    switch (type) {
+      case 1: return { type, bool_value: text === 'true' };
+      case 2: { const n = Number(text); if (!Number.isInteger(n)) return 'expected an integer'; return { type, integer_value: n }; }
+      case 3: { const n = Number(text); if (!Number.isFinite(n)) return 'expected a number'; return { type, double_value: n }; }
+      case 4: return { type, string_value: text };
+      case 6: return { type, bool_array_value: JSON.parse(text) };
+      case 7: return { type, integer_array_value: JSON.parse(text) };
+      case 8: return { type, double_array_value: JSON.parse(text) };
+      case 9: return { type, string_array_value: JSON.parse(text) };
+      default: return 'this type cannot be set here';
+    }
+  } catch {
+    return 'not valid JSON for an array';
+  }
+}
+
+async function rosCall(token: string, service: string, type: string, request: unknown): Promise<Record<string, unknown>> {
+  const r = await fetch('/api/ros/call', { method: 'POST', body: JSON.stringify({ token, service, type, request }) });
+  const j = await r.json();
+  if (!r.ok || !j.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j.response;
+}
+
+interface ParamRow {
+  name: string;
+  value: PV;
+  readOnly: boolean;
+  description: string;
+  range: string;
+}
+
+function ParamsPanel(props: { token: string }) {
+  const { token } = props;
+  const { topics } = useGraph(token);
+  const nodes = useMemo(() => [...new Set((topics.find((t) => t.name === '/rosout')?.publishers ?? []).map((p) => p.node.replace(/^\/\//, '/')))].filter((n) => !n.includes('/_ros2cli')).sort(), [topics]);
+  const [node, setNode] = useState('');
+  const [rows, setRows] = useState<ParamRow[]>([]);
+  const [edit, setEdit] = useState<Record<string, string>>({});
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [msg, setMsg] = useState<string>('');
+  const [filter, setFilter] = useState('');
+  const [presets, setPresets] = useState<string[]>([]);
+  const [presetDir, setPresetDir] = useState('');
+  const [presetName, setPresetName] = useState('');
+  const loadPresets = useCallback(async () => {
+    const r = await fetch(`/api/presets?token=${encodeURIComponent(token)}`);
+    const j = await r.json();
+    if (r.ok) { setPresets(j.presets); setPresetDir(j.dir); }
+  }, [token]);
+  useEffect(() => { void loadPresets(); }, [loadPresets]);
+  const load = useCallback(async (n: string) => {
+    setMsg('loading…');
+    setRows([]);
+    setEdit({});
+    setChecked(new Set());
+    try {
+      const list = await rosCall(token, `${n}/list_parameters`, 'rcl_interfaces/srv/ListParameters', { prefixes: [], depth: 0 });
+      const names = ((list.result as { names: string[] }).names ?? []).slice().sort();
+      const got = await rosCall(token, `${n}/get_parameters`, 'rcl_interfaces/srv/GetParameters', { names });
+      const desc = await rosCall(token, `${n}/describe_parameters`, 'rcl_interfaces/srv/DescribeParameters', { names }).catch(() => ({ descriptors: [] }));
+      const ds = (desc.descriptors as { read_only: boolean; description: string; floating_point_range: { from_value: number; to_value: number }[]; integer_range: { from_value: number; to_value: number }[] }[]) ?? [];
+      setRows(names.map((name, i) => {
+        const d = ds[i];
+        const r = d?.floating_point_range?.[0] ?? d?.integer_range?.[0];
+        return { name, value: (got.values as PV[])[i], readOnly: Boolean(d?.read_only), description: d?.description ?? '', range: r ? `[${r.from_value}, ${r.to_value}]` : '' };
+      }));
+      setMsg('');
+    } catch (e) {
+      setMsg(`${n}: ${(e as Error).message}`);
+    }
+  }, [token]);
+  const set = async (row: ParamRow) => {
+    const pv = jsToPv(row.value.type, edit[row.name]);
+    if (typeof pv === 'string') { setMsg(`${row.name}: ${pv}`); return; }
+    try {
+      const r = await rosCall(token, `${node}/set_parameters`, 'rcl_interfaces/srv/SetParameters', { parameters: [{ name: row.name, value: pv }] });
+      const res = (r.results as { successful: boolean; reason: string }[])[0];
+      setMsg(res.successful ? `${row.name} set` : `${row.name}: refused by the node: ${res.reason}`);
+      await load(node);
+    } catch (e) {
+      setMsg(`${row.name}: ${(e as Error).message}`);
+    }
+  };
+  const savePreset = async () => {
+    if (!presetName || !checked.size) { setMsg('name the preset and check the parameters to save'); return; }
+    const cur = await fetch(`/api/presets/${encodeURIComponent(presetName)}?token=${encodeURIComponent(token)}`).then((r) => (r.ok ? r.json() : { params: {} }));
+    const params: Record<string, Record<string, unknown>> = cur.params ?? {};
+    params[node] = { ...(params[node] ?? {}) };
+    for (const r of rows) if (checked.has(r.name)) params[node][r.name] = pvToJs(r.value);
+    const res = await fetch(`/api/presets/${encodeURIComponent(presetName)}`, { method: 'POST', body: JSON.stringify({ token, params }) });
+    const j = await res.json();
+    setMsg(j.ok ? `saved ${checked.size} parameters of ${node} to ${presetName}` : `save: ${j.error}`);
+    void loadPresets();
+  };
+  const applyPreset = async (name: string) => {
+    const res = await fetch(`/api/presets/${encodeURIComponent(name)}/apply`, { method: 'POST', body: JSON.stringify({ token }) });
+    const j = await res.json();
+    setMsg(j.ok ? `preset ${name} applied` : `apply ${name}: ${j.error}`);
+    if (node) void load(node);
+  };
+  const shown = rows.filter((r) => r.name.includes(filter));
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: '220px 1fr 260px', gap: 12, height: '100%' }}>
+      <div className="panel" style={{ padding: 10, overflow: 'auto' }}>
+        <b>Nodes</b>
+        {nodes.map((n) => (
+          <div key={n} className="mono" onClick={() => { setNode(n); void load(n); }} style={{ fontSize: 12, padding: '3px 4px', cursor: 'pointer', background: node === n ? 'rgba(110,139,255,0.18)' : undefined }}>{n}</div>
+        ))}
+      </div>
+      <div className="panel" style={{ padding: 10, overflow: 'auto' }}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}>
+          <b className="mono">{node || 'pick a node'}</b>
+          <input className="input" placeholder="filter" value={filter} onChange={(e) => setFilter(e.target.value)} style={{ width: 160 }} />
+          <span style={{ fontSize: 12, opacity: 0.8 }}>{msg}</span>
+        </div>
+        <table className="mono" style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
+          <tbody>
+            {shown.map((r) => {
+              const v = pvToJs(r.value);
+              const text = edit[r.name] ?? (typeof v === 'object' ? JSON.stringify(v) : String(v));
+              const changed = edit[r.name] !== undefined;
+              return (
+                <tr key={r.name} title={r.description}>
+                  <td><input type="checkbox" checked={checked.has(r.name)} onChange={(e) => setChecked((c) => { const x = new Set(c); if (e.target.checked) x.add(r.name); else x.delete(r.name); return x; })} /></td>
+                  <td>{r.name}</td>
+                  <td style={{ opacity: 0.6 }}>{PTYPES[r.value.type] ?? r.value.type}</td>
+                  <td>
+                    {r.value.type === 1 ? (
+                      <select className="input" style={{ padding: '1px 4px' }} disabled={r.readOnly} value={text} onChange={(e) => setEdit((x) => ({ ...x, [r.name]: e.target.value }))}>
+                        <option value="true">true</option><option value="false">false</option>
+                      </select>
+                    ) : (
+                      <input className="input mono" style={{ padding: '1px 6px', width: 220 }} disabled={r.readOnly} value={text} onChange={(e) => setEdit((x) => ({ ...x, [r.name]: e.target.value }))} />
+                    )}
+                  </td>
+                  <td style={{ opacity: 0.6 }}>{r.readOnly ? 'read-only' : r.range}</td>
+                  <td>{changed && !r.readOnly && <button className="btn" style={{ padding: '0 8px' }} onClick={() => void set(r)}>Set</button>}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        {node && <div style={{ fontSize: 11, opacity: 0.6, marginTop: 6 }}>Changes need the car stopped, except parameters the car's config marks as tunable while moving.</div>}
+      </div>
+      <div className="panel" style={{ padding: 10, overflow: 'auto' }}>
+        <b>Presets</b>
+        <div style={{ fontSize: 11, opacity: 0.6, wordBreak: 'break-all' }}>{presetDir}</div>
+        <div style={{ display: 'flex', gap: 6, margin: '8px 0' }}>
+          <input className="input" placeholder="preset name" value={presetName} onChange={(e) => setPresetName(e.target.value)} style={{ flex: 1 }} />
+          <button className="btn" onClick={() => void savePreset()}>Save checked</button>
+        </div>
+        {presets.map((p) => (
+          <div key={p} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, padding: '3px 0' }}>
+            <span className="mono">{p}</span>
+            <button className="btn" style={{ padding: '0 8px' }} onClick={() => void applyPreset(p)}>Apply</button>
+          </div>
+        ))}
+        {!presets.length && <div style={{ fontSize: 12, opacity: 0.6 }}>none yet: check parameters, name a preset, Save checked</div>}
       </div>
     </div>
   );

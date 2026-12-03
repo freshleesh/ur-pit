@@ -49,6 +49,10 @@ pub struct Manifest {
     pub maps_dir: Option<String>,
     #[serde(default)]
     pub recordings_dir: Option<String>,
+    /// Parameter presets (ROS parameter files, `ros2 param load` format); default `<state_dir>/presets`,
+    /// which does not survive a new container.
+    #[serde(default)]
+    pub presets_dir: Option<String>,
     /// ROS 2 parameters exposed for live tuning.
     #[serde(default)]
     pub tunable_params: Vec<TunableParam>,
