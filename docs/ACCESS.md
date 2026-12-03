@@ -56,10 +56,22 @@ The script refuses to start until a password exists. Other setups: point the boa
 - The password never crosses the WiFi: the car sends a one-time challenge and the browser answers with
   HMAC-SHA256(password, challenge). A reused answer is refused.
 - 10 wrong passwords in a minute lock every login for the rest of that minute.
-- The session does cross the WiFi in clear (there is no HTTPS on the car's network). Someone on the same WiFi
+- The session does cross the WiFi in clear (without HTTPS). Someone on the same WiFi
   could copy it and use it until it expires or you log out or change the password. On the team's own hotspot this
   is acceptable; on a shared venue WiFi, change the password after the event.
 - Details: [`DESIGN_V2.md` §9.11](DESIGN_V2.md).
+
+## HTTPS and the terminal
+
+Open `https://<car>.local/` (the car runs its own certificate authority). Once per laptop, install the car's
+certificate from `http://<car>.local:7600/ca.crt`:
+
+- macOS: open the file → Keychain "System" → double-click the certificate → Trust: Always Trust.
+- Windows: open the file → Install Certificate → Local Machine → "Trusted Root Certification Authorities".
+- Linux (Chrome): Settings → Privacy and security → Security → Manage certificates → Authorities → Import.
+
+**Terminal** (TERMINAL tab): a shell on the car with ROS set up (`ros2 topic list` works). HTTPS only, after login,
+one at a time, closed after 30 min without input; opening and closing are logged on the board.
 
 ## When something is off
 
