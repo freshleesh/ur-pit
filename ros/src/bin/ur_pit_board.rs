@@ -90,6 +90,84 @@ impl ParamSink for RosParams {
     }
 }
 
+/// Requests of the ROS window (board HTTP threads -> this ROS thread).
+enum WinReq {
+    Graph(mpsc::Sender<Result<Value, String>>),
+    Watch { topic: String, hz: f64, limit: usize, out: mpsc::SyncSender<Value>, reply: mpsc::Sender<Result<(), String>> },
+    Call { service: String, ty: String, req: Value, reply: mpsc::Sender<Result<Value, String>> },
+}
+
+struct RosWin {
+    tx: Mutex<mpsc::Sender<WinReq>>,
+}
+
+impl RosWin {
+    fn send(&self, r: WinReq) -> Result<(), String> {
+        self.tx.lock().unwrap().send(r).map_err(|_| "ROS thread gone".to_string())
+    }
+}
+
+impl ur_control_board::board::RosWindow for RosWin {
+    fn graph(&self) -> Result<Value, String> {
+        let (tx, rx) = mpsc::channel();
+        self.send(WinReq::Graph(tx))?;
+        rx.recv_timeout(Duration::from_secs(3)).map_err(|_| "no answer from the ROS thread".to_string())?
+    }
+    fn watch(&self, topic: &str, max_hz: f64, array_limit: usize) -> Result<mpsc::Receiver<Value>, String> {
+        let (out, rx) = mpsc::sync_channel(8);
+        let (tx, r) = mpsc::channel();
+        self.send(WinReq::Watch { topic: topic.into(), hz: max_hz, limit: array_limit, out, reply: tx })?;
+        r.recv_timeout(Duration::from_secs(3)).map_err(|_| "no answer from the ROS thread".to_string())??;
+        Ok(rx)
+    }
+    fn call(&self, service: &str, srv_type: &str, request: Value, timeout: Duration) -> Result<Value, String> {
+        let (tx, rx) = mpsc::channel();
+        self.send(WinReq::Call { service: service.into(), ty: srv_type.into(), req: request, reply: tx })?;
+        rx.recv_timeout(timeout).map_err(|_| format!("{service}: no answer within {} s", timeout.as_secs()))?
+    }
+}
+
+/// Arrays longer than `limit` become `{"_len": n, "_head": [first 16]}` so a scan or a cloud stays readable.
+fn shorten(v: &mut Value, limit: usize) {
+    match v {
+        Value::Array(a) if limit > 0 && a.len() > limit => {
+            let head: Vec<Value> = a.iter().take(16.min(limit)).cloned().collect();
+            *v = serde_json::json!({"_len": a.len(), "_head": head});
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| shorten(x, limit)),
+        Value::Object(o) => o.values_mut().for_each(|x| shorten(x, limit)),
+        _ => {}
+    }
+}
+
+fn wall_s() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+fn graph_json(node: &r2r::Node) -> Result<Value, String> {
+    let mut topics: Vec<(String, Vec<String>)> = node.get_topic_names_and_types().map_err(|e| e.to_string())?.into_iter().collect();
+    topics.sort();
+    let list: Vec<Value> = topics
+        .into_iter()
+        .map(|(name, types)| {
+            let pubs = node.get_publishers_info_by_topic(&name, false).unwrap_or_default();
+            let pubs: Vec<Value> = pubs
+                .iter()
+                .map(|p| {
+                    let ns = p.node_namespace.trim_end_matches('/');
+                    serde_json::json!({
+                        "node": format!("{ns}/{}", p.node_name),
+                        "reliability": format!("{:?}", p.qos_profile.reliability),
+                        "durability": format!("{:?}", p.qos_profile.durability),
+                    })
+                })
+                .collect();
+            serde_json::json!({"name": name, "types": types, "publishers": pubs})
+        })
+        .collect();
+    Ok(serde_json::json!({"topics": list}))
+}
+
 fn to_param_value(v: &Value) -> Option<r2r::rcl_interfaces::msg::ParameterValue> {
     let mut p = r2r::rcl_interfaces::msg::ParameterValue::default();
     match v {
@@ -165,6 +243,8 @@ fn run() -> R<()> {
     let (par_tx, par_rx) = mpsc::channel::<ParamReq>();
     let speed: Arc<Mutex<Option<(f64, Instant)>>> = Arc::default();
     let sink = Arc::new(RosParams { tx: Mutex::new(par_tx), speed: speed.clone() });
+    let (win_tx, win_rx) = mpsc::channel::<WinReq>();
+    let window = Arc::new(RosWin { tx: Mutex::new(win_tx) });
     let board_cell: Arc<Mutex<Option<Arc<Board>>>> = Arc::default();
     let cell = board_cell.clone();
     let srv = {
@@ -174,6 +254,7 @@ fn run() -> R<()> {
             let on_ready: Box<dyn FnOnce(Arc<Board>, Arc<std::sync::atomic::AtomicBool>) + Send> = Box::new(move |b, _| {
                 b.set_action_sink(Box::new(move |spec: &PublishSpec| act_tx.lock().unwrap().send(spec.clone()).map_err(|e| e.to_string())));
                 b.set_param_sink(sink);
+                b.set_ros_window(window);
                 *cell.lock().unwrap() = Some(b);
             });
             ur_control_board::run_with(manifest, t, opt, Some(s), Some(on_ready))
@@ -230,6 +311,106 @@ fn run() -> R<()> {
                 if let Some(b) = &board {
                     b.event("error", format!("publish {}: {e}", spec.topic));
                 }
+            }
+        }
+
+        // ROS window: graph, watches (subscribed only while watched), service calls.
+        while let Ok(req) = win_rx.try_recv() {
+            match req {
+                WinReq::Graph(reply) => {
+                    let _ = reply.send(graph_json(&node));
+                }
+                WinReq::Watch { topic, hz, limit, out, reply } => {
+                    let ty = node.get_topic_names_and_types().ok().and_then(|g| g.get(&topic).and_then(|t| t.first().cloned()));
+                    let Some(ty) = ty else {
+                        let _ = reply.send(Err(format!("{topic}: no such topic right now")));
+                        continue;
+                    };
+                    let latched = node
+                        .get_publishers_info_by_topic(&topic, false)
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|p| matches!(p.qos_profile.durability, r2r::qos::DurabilityPolicy::TransientLocal));
+                    let qos = if latched { QosProfile::default().reliable().transient_local().keep_last(1) } else { QosProfile::default().best_effort().keep_last(5) };
+                    let mut msg = match r2r::WrappedNativeMsgUntyped::new_from(&ty) {
+                        Ok(m) => m,
+                        Err(e) => {
+                            let _ = reply.send(Err(format!("{topic} ({ty}): this board was not built with that message type ({e})")));
+                            continue;
+                        }
+                    };
+                    match node.subscribe_raw(&topic, &ty, qos) {
+                        Ok(mut st) => {
+                            let _ = reply.send(Ok(()));
+                            if let Some(b) = &board {
+                                b.event("info", format!("watching {topic}"));
+                            }
+                            let min_dt = 1.0 / hz.max(0.1);
+                            let _ = sp.spawn_local(async move {
+                                let (mut n, mut bytes, mut win) = (0u64, 0u64, Instant::now());
+                                let (mut rate, mut bps, mut gap_max) = (0.0f64, 0.0f64, 0.0f64);
+                                let mut gap_win = 0.0f64;
+                                let mut last_arrival: Option<Instant> = None;
+                                let mut last_sent = Instant::now() - Duration::from_secs(60);
+                                let mut first = true;
+                                while let Some(b) = st.next().await {
+                                    let now = Instant::now();
+                                    n += 1;
+                                    bytes += b.len() as u64;
+                                    if let Some(la) = last_arrival {
+                                        gap_win = gap_win.max(now.duration_since(la).as_secs_f64());
+                                    }
+                                    last_arrival = Some(now);
+                                    let el = win.duration_since(now).as_secs_f64().abs().max(now.duration_since(win).as_secs_f64());
+                                    if el >= 1.0 {
+                                        rate = n as f64 / el;
+                                        bps = bytes as f64 / el;
+                                        gap_max = gap_win;
+                                        (n, bytes, win, gap_win) = (0, 0, now, 0.0);
+                                    }
+                                    if !first && now.duration_since(last_sent).as_secs_f64() < min_dt {
+                                        continue;
+                                    }
+                                    first = false;
+                                    last_sent = now;
+                                    if msg.from_serialized_bytes(&b).is_err() {
+                                        continue;
+                                    }
+                                    let Ok(mut j) = msg.to_json() else { continue };
+                                    shorten(&mut j, limit);
+                                    let v = serde_json::json!({"t": wall_s(), "hz": rate, "bps": bps, "gap_max_s": gap_max, "size": b.len(), "msg": j});
+                                    if let Err(mpsc::TrySendError::Disconnected(_)) = out.try_send(v) {
+                                        break; // the viewer left: the subscription ends with this task
+                                    }
+                                }
+                            });
+                        }
+                        Err(e) => {
+                            let _ = reply.send(Err(format!("{topic}: {e}")));
+                        }
+                    }
+                }
+                WinReq::Call { service, ty, req, reply } => match node.create_client_untyped(&service, &ty, QosProfile::default()) {
+                    Ok(client) => match client.request(req) {
+                        Ok(fut) => {
+                            let _ = sp.spawn_local(async move {
+                                let r = match fut.await {
+                                    Ok(Ok(v)) => Ok(v),
+                                    Ok(Err(e)) => Err(e.to_string()),
+                                    Err(e) => Err(e.to_string()),
+                                };
+                                let _ = reply.send(r);
+                                drop(client);
+                            });
+                        }
+                        Err(e) => {
+                            let _ = reply.send(Err(e.to_string()));
+                        }
+                    },
+                    Err(e) => {
+                        let _ = reply.send(Err(format!("{service} ({ty}): {e}")));
+                    }
+                },
             }
         }
 

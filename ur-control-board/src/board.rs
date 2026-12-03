@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -106,11 +106,25 @@ pub struct Board {
     /// Temporary measurements of non-manifest topics: topic -> until when.
     probes: Mutex<BTreeMap<String, Instant>>,
     param_sink: Mutex<Option<Arc<dyn ParamSink>>>,
+    ros_window: Mutex<Option<Arc<dyn RosWindow>>>,
     /// First value read per tunable parameter (shown as the default, used by "reset").
     param_defaults: Mutex<BTreeMap<String, Value>>,
 }
 
 /// Reads and writes ROS 2 parameters (the ROS side installs it; the demo board has none).
+/// Generic access to the ROS graph for the inspector (topic list, live messages, plots, logs, parameters,
+/// services), implemented by the ROS node. Subscriptions exist only while someone watches: dropping the
+/// receiver of `watch` ends the subscription.
+pub trait RosWindow: Send + Sync {
+    /// Topics with their types and publishers (node, reliability, durability).
+    fn graph(&self) -> Result<Value, String>;
+    /// Live messages of `topic` as JSON, at most `max_hz` per second (`{"t", "hz", "bps", "size", "msg"}`).
+    /// Arrays longer than `array_limit` are shortened (`{"_len", "_head"}`); 0 = never.
+    fn watch(&self, topic: &str, max_hz: f64, array_limit: usize) -> Result<std::sync::mpsc::Receiver<Value>, String>;
+    /// Calls a service with a JSON request; waits up to `timeout`.
+    fn call(&self, service: &str, srv_type: &str, request: Value, timeout: Duration) -> Result<Value, String>;
+}
+
 pub trait ParamSink: Send + Sync {
     fn get(&self, node: &str, param: &str) -> Result<Value, String>;
     fn set(&self, node: &str, param: &str, value: &Value) -> Result<(), String>;
@@ -194,6 +208,7 @@ impl Board {
             unmeasurable: Mutex::new(BTreeSet::new()),
             probes: Mutex::new(BTreeMap::new()),
             param_sink: Mutex::new(None),
+            ros_window: Mutex::new(None),
             param_defaults: Mutex::new(BTreeMap::new()),
         }
     }
@@ -1038,6 +1053,19 @@ impl Board {
         *self.channels.lock().unwrap() = ch.clone();
         self.audit("channels", ch);
         Ok(())
+    }
+
+    pub fn set_ros_window(&self, w: Arc<dyn RosWindow>) {
+        *self.ros_window.lock().unwrap() = Some(w);
+    }
+
+    pub fn ros_window(&self) -> Option<Arc<dyn RosWindow>> {
+        self.ros_window.lock().unwrap().clone()
+    }
+
+    /// Viewing needs a login when the car has a password or a token (the inspector shows raw data).
+    pub fn view_ok(&self, token: &str) -> bool {
+        (self.token.is_empty() && !self.auth.enabled()) || self.check_token(token)
     }
 
     pub fn set_param_sink(&self, s: Arc<dyn ParamSink>) {

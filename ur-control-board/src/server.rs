@@ -20,7 +20,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const PAGE: &str = include_str!("../ui/index.html");
 /// UNICORN Racing brand marks (pitwall/assets/brand), served with the page.
@@ -194,6 +194,10 @@ impl Drop for StreamGuard {
     }
 }
 
+/// Topics watched through the ROS window right now (each is one subscription on the car).
+static WATCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const MAX_WATCHES: usize = 12;
+
 fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Result<()> {
     let Some(req) = read_req(&mut s)? else { return Ok(()) };
     let q = |k: &str| req.query.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone());
@@ -286,6 +290,82 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
                 std::thread::sleep(Duration::from_millis(500));
             }
             Ok(())
+        }
+        // ---- ROS window (inspector): graph, live messages while watched, service calls ----
+        ("GET", ["api", "ros", "graph"]) => {
+            if !b.view_ok(&q("token").unwrap_or_default()) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "log in first"}));
+            }
+            match b.ros_window().map(|w| w.graph()) {
+                Some(Ok(v)) => json_resp(&mut s, 200, &v),
+                Some(Err(e)) => json_resp(&mut s, 500, &json!({"ok": false, "error": e})),
+                None => json_resp(&mut s, 503, &json!({"ok": false, "error": "no ROS window on this board"})),
+            }
+        }
+        ("GET", ["api", "ros", "watch"]) => {
+            if !b.view_ok(&q("token").unwrap_or_default()) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "log in first"}));
+            }
+            let topic = q("topic").unwrap_or_default();
+            let hz = q("hz").and_then(|v| v.parse::<f64>().ok()).unwrap_or(5.0).clamp(0.1, 50.0);
+            let limit: usize = q("arrays").and_then(|v| v.parse().ok()).unwrap_or(64);
+            if WATCHES.fetch_add(1, Ordering::SeqCst) >= MAX_WATCHES {
+                WATCHES.fetch_sub(1, Ordering::SeqCst);
+                return json_resp(&mut s, 503, &json!({"ok": false, "error": format!("at most {MAX_WATCHES} topics watched at once")}));
+            }
+            struct Slot;
+            impl Drop for Slot {
+                fn drop(&mut self) {
+                    WATCHES.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+            let _slot = Slot;
+            let rx = match b.ros_window().map(|w| w.watch(&topic, hz, limit)) {
+                Some(Ok(rx)) => rx,
+                Some(Err(e)) => return json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
+                None => return json_resp(&mut s, 503, &json!({"ok": false, "error": "no ROS window on this board"})),
+            };
+            write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n")?;
+            let mut last_keep = Instant::now();
+            loop {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                match rx.recv_timeout(Duration::from_millis(500)) {
+                    Ok(v) => {
+                        if write!(s, "data: {}\n\n", v).is_err() {
+                            break; // the viewer left: dropping rx ends the subscription
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        if last_keep.elapsed() > Duration::from_secs(5) {
+                            last_keep = Instant::now();
+                            if s.write_all(b": keepalive\n\n").is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            Ok(())
+        }
+        ("POST", ["api", "ros", "call"]) => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            if !token_ok(&body) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
+            }
+            let (Some(svc), Some(ty)) = (body["service"].as_str(), body["type"].as_str()) else {
+                return json_resp(&mut s, 400, &json!({"ok": false, "error": "service and type are required"}));
+            };
+            match b.ros_window().map(|w| w.call(svc, ty, body["request"].clone(), Duration::from_secs(5))) {
+                Some(Ok(v)) => {
+                    b.event("info", format!("service call {svc} ({ty})"));
+                    json_resp(&mut s, 200, &json!({"ok": true, "response": v}))
+                }
+                Some(Err(e)) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
+                None => json_resp(&mut s, 503, &json!({"ok": false, "error": "no ROS window on this board"})),
+            }
         }
         ("GET", ["api", "term"]) => {
             let loopback = s.peer_addr().map(|a| a.ip().is_loopback()).unwrap_or(false);
