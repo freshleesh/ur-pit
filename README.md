@@ -58,6 +58,19 @@ UR-Pit (UR Pitwall, formerly `unicorn-racing/pitwall`): the UNICORN Racing race-
 | `ur-pitwall` | Native viewer (egui/wgpu). Connects to the live car over TCP, replays `.urtel` recordings. |
 | `ur-telemetry` | Message types, binary framing, recording files, the car-side server and the viewer client. |
 
+## Install and run
+
+### With an agent
+
+```text
+Clone https://github.com/unicorn-racing/ur-pit, read README.md and docs/PITWALL.md, build the viewer on this
+machine following "Install and run -> By hand", and check that it opens a recording or connects to <car-ip>:7400.
+```
+
+The agent installs Rust if needed, builds `ur-pitwall` and runs it; you only give it the car's address and token.
+
+### By hand
+
 ```bash
 cargo build --release -p ur-pitwall
 ./target/release/ur-pitwall --connect <car-ip>:7400 --token <token>
