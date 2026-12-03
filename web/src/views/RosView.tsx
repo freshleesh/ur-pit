@@ -17,7 +17,7 @@ export interface WatchEvent {
   msg: Record<string, unknown>;
 }
 
-type Sub = 'topics' | 'plot' | 'logs' | 'params' | 'nodes';
+type Sub = 'topics' | 'plot' | 'logs' | 'params' | 'nodes' | 'camera';
 
 /** The car's ROS graph in the browser (rqt-style tools); everything subscribes only while it is open. */
 export function RosView(props: { token: string }) {
@@ -37,6 +37,7 @@ export function RosView(props: { token: string }) {
             ['logs', 'Logs'],
             ['params', 'Params'],
             ['nodes', 'Nodes & services'],
+            ['camera', 'Camera'],
           ] as [Sub, string][]
         ).map(([id, label]) => (
           <button key={id} className={`btn ${sub === id ? 'active' : ''}`} onClick={() => setSub(id)}>
@@ -50,6 +51,7 @@ export function RosView(props: { token: string }) {
         {sub === 'logs' && <LogsPanel token={props.token} />}
         {sub === 'params' && <ParamsPanel token={props.token} />}
         {sub === 'nodes' && <NodesPanel token={props.token} />}
+        {sub === 'camera' && <CameraPanel token={props.token} />}
       </div>
     </div>
   );
@@ -842,6 +844,42 @@ function NodesPanel(props: { token: string }) {
             <button className="btn" onClick={() => void call()}>Call</button>
             <pre className="mono" style={{ flex: 1, overflow: 'auto', margin: 0, fontSize: 12, background: 'rgba(0,0,0,0.25)', padding: 8, borderRadius: 6 }}>{resp}</pre>
           </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- camera
+
+function CameraPanel(props: { token: string }) {
+  const { topics, refresh } = useGraph(props.token);
+  const cams = topics.filter((t) => t.types[0] === 'sensor_msgs/msg/Image' || t.types[0] === 'sensor_msgs/msg/CompressedImage');
+  const [sel, setSel] = useState<string | null>(null);
+  const [hz, setHz] = useState(5);
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: '260px 1fr', gap: 12, height: '100%' }}>
+      <div className="panel" style={{ padding: 10, overflow: 'auto' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><b>Image topics</b><button className="btn" style={{ padding: '0 8px' }} onClick={() => void refresh()}>Refresh</button></div>
+        {cams.map((t) => (
+          <div key={t.name} className="mono" onClick={() => setSel(t.name)} style={{ fontSize: 12, padding: '3px 4px', cursor: 'pointer', background: sel === t.name ? 'rgba(110,139,255,0.18)' : undefined }}>
+            {t.name} <span style={{ opacity: 0.5 }}>{t.types[0].split('/').pop()}</span>
+          </div>
+        ))}
+        {!cams.length && <div style={{ fontSize: 12, opacity: 0.7, marginTop: 6 }}>no Image / CompressedImage topics on the car</div>}
+        <label style={{ fontSize: 12, display: 'block', marginTop: 10 }}>
+          rate{' '}
+          <select className="input" style={{ padding: '2px 4px' }} value={hz} onChange={(e) => setHz(Number(e.target.value))}>
+            {[1, 2, 5, 10, 15].map((v) => <option key={v} value={v}>{v} Hz</option>)}
+          </select>
+        </label>
+        <div style={{ fontSize: 11, opacity: 0.6, marginTop: 6 }}>JPEG from the car, raw images scaled to 640 px wide; subscribed only while shown.</div>
+      </div>
+      <div className="panel" style={{ padding: 10, display: 'grid', placeItems: 'center', minHeight: 0 }}>
+        {sel ? (
+          <img key={`${sel}-${hz}`} src={`/api/ros/image?topic=${encodeURIComponent(sel)}&hz=${hz}&token=${encodeURIComponent(props.token)}`} alt={sel} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: 6 }} />
+        ) : (
+          <div style={{ opacity: 0.7 }}>Pick an image topic.</div>
         )}
       </div>
     </div>

@@ -124,6 +124,9 @@ pub trait RosWindow: Send + Sync {
     fn watch(&self, topic: &str, max_hz: f64, array_limit: usize) -> Result<std::sync::mpsc::Receiver<Value>, String>;
     /// Publishes one JSON message (map tools: goals, waypoints).
     fn publish(&self, topic: &str, msg_type: &str, msg: Value) -> Result<(), String>;
+    /// JPEG frames of an image topic (sensor_msgs Image or CompressedImage), at most `max_hz`, at most 640 px wide
+    /// for raw images; dropping the receiver ends the subscription.
+    fn image(&self, topic: &str, max_hz: f64) -> Result<std::sync::mpsc::Receiver<Vec<u8>>, String>;
     /// Calls a service with a JSON request; waits up to `timeout`.
     fn call(&self, service: &str, srv_type: &str, request: Value, timeout: Duration) -> Result<Value, String>;
 }

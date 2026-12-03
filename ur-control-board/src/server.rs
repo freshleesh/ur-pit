@@ -507,6 +507,47 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
                 None => json_resp(&mut s, 503, &json!({"ok": false, "error": "no ROS window on this board"})),
             }
         }
+        // ---- camera: MJPEG (multipart/x-mixed-replace), an <img> plays it; one subscription while open ----
+        ("GET", ["api", "ros", "image"]) => {
+            if !b.view_ok(&q("token").unwrap_or_default()) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "log in first"}));
+            }
+            let topic = q("topic").unwrap_or_default();
+            let hz = q("hz").and_then(|v| v.parse::<f64>().ok()).unwrap_or(5.0).clamp(0.5, 15.0);
+            if WATCHES.fetch_add(1, Ordering::SeqCst) >= MAX_WATCHES {
+                WATCHES.fetch_sub(1, Ordering::SeqCst);
+                return json_resp(&mut s, 503, &json!({"ok": false, "error": "too many watches"}));
+            }
+            struct Slot;
+            impl Drop for Slot {
+                fn drop(&mut self) {
+                    WATCHES.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+            let _slot = Slot;
+            let rx = match b.ros_window().map(|w| w.image(&topic, hz)) {
+                Some(Ok(rx)) => rx,
+                Some(Err(e)) => return json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
+                None => return json_resp(&mut s, 503, &json!({"ok": false, "error": "no ROS window on this board"})),
+            };
+            write!(s, "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=urpitframe\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
+            loop {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                match rx.recv_timeout(Duration::from_secs(1)) {
+                    Ok(jpg) => {
+                        let head = format!("--urpitframe\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n", jpg.len());
+                        if s.write_all(head.as_bytes()).and_then(|_| s.write_all(&jpg)).and_then(|_| s.write_all(b"\r\n")).is_err() {
+                            break;
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(_) => break,
+                }
+            }
+            Ok(())
+        }
         ("POST", ["api", "ros", "call"]) => {
             let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
             if !token_ok(&body) {

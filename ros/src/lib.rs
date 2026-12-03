@@ -233,6 +233,38 @@ pub fn frenet(line: &[[f32; 4]], x: f32, y: f32, hint: usize) -> Option<(f32, f3
     Some((s, d2.sqrt() * cross.signum(), v, i))
 }
 
+/// A raw camera image (rgb8, bgr8, rgba8, bgra8, mono8) as JPEG, scaled down (nearest pixel) to at most `max_w`
+/// wide. None for other encodings.
+pub fn image_to_jpeg(encoding: &str, w: usize, h: usize, step: usize, data: &[u8], max_w: usize) -> Option<Vec<u8>> {
+    let (ch, order): (usize, [usize; 3]) = match encoding {
+        "rgb8" => (3, [0, 1, 2]),
+        "bgr8" => (3, [2, 1, 0]),
+        "rgba8" => (4, [0, 1, 2]),
+        "bgra8" => (4, [2, 1, 0]),
+        "mono8" => (1, [0, 0, 0]),
+        _ => return None,
+    };
+    if w == 0 || h == 0 || data.len() < step * h {
+        return None;
+    }
+    let k = w.div_ceil(max_w.max(1)).max(1);
+    let (ow, oh) = (w / k, h / k);
+    let mut rgb = Vec::with_capacity(ow * oh * 3);
+    for y in 0..oh {
+        let row = &data[y * k * step..];
+        for x in 0..ow {
+            let px = &row[x * k * ch..];
+            for &o in &order {
+                rgb.push(px[o]);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let enc = jpeg_encoder::Encoder::new(&mut out, 75);
+    enc.encode(&rgb, ow as u16, oh as u16, jpeg_encoder::ColorType::Rgb).ok()?;
+    Some(out)
+}
+
 /// Simple rate gate: true at most `hz` times per second (with 5 % slack).
 #[derive(Default)]
 pub struct RateGate {

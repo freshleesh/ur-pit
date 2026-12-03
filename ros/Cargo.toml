@@ -18,6 +18,8 @@ serde_yaml = "0.9"
 libc = "0.2"
 ur-telemetry = { path = "../ur-telemetry" }
 ur-control-board = { path = "../ur-control-board" }
+# MIT OR Apache-2.0. Raw camera images to JPEG for the browser (ROS window camera view).
+jpeg-encoder = "0.6"
 
 [profile.release]
 opt-level = 3

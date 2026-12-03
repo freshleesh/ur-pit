@@ -96,6 +96,7 @@ enum WinReq {
     Watch { topic: String, hz: f64, limit: usize, out: mpsc::SyncSender<Value>, reply: mpsc::Sender<Result<(), String>> },
     Call { service: String, ty: String, req: Value, reply: mpsc::Sender<Result<Value, String>> },
     Publish { topic: String, ty: String, msg: Value, reply: mpsc::Sender<Result<(), String>> },
+    Image { topic: String, hz: f64, out: mpsc::SyncSender<Vec<u8>>, reply: mpsc::Sender<Result<(), String>> },
 }
 
 struct RosWin {
@@ -119,6 +120,13 @@ impl ur_control_board::board::RosWindow for RosWin {
         let (out, rx) = mpsc::sync_channel(if max_hz <= 0.0 { 512 } else { 8 });
         let (tx, r) = mpsc::channel();
         self.send(WinReq::Watch { topic: topic.into(), hz: max_hz, limit: array_limit, out, reply: tx })?;
+        r.recv_timeout(Duration::from_secs(3)).map_err(|_| "no answer from the ROS thread".to_string())??;
+        Ok(rx)
+    }
+    fn image(&self, topic: &str, max_hz: f64) -> Result<mpsc::Receiver<Vec<u8>>, String> {
+        let (out, rx) = mpsc::sync_channel(2);
+        let (tx, r) = mpsc::channel();
+        self.send(WinReq::Image { topic: topic.into(), hz: max_hz, out, reply: tx })?;
         r.recv_timeout(Duration::from_secs(3)).map_err(|_| "no answer from the ROS thread".to_string())??;
         Ok(rx)
     }
@@ -399,6 +407,47 @@ fn run() -> R<()> {
                             let _ = reply.send(Err(format!("{topic}: {e}")));
                         }
                     }
+                }
+                WinReq::Image { topic, hz, out, reply } => {
+                    let ty = node.get_topic_names_and_types().ok().and_then(|g| g.get(&topic).and_then(|t| t.first().cloned())).unwrap_or_default();
+                    let qos = QosProfile::default().best_effort().keep_last(1);
+                    let min_dt = 1.0 / hz.max(0.5);
+                    let started = match ty.as_str() {
+                        "sensor_msgs/msg/CompressedImage" => node.subscribe::<r2r::sensor_msgs::msg::CompressedImage>(&topic, qos).map(|mut st| {
+                            let _ = sp.spawn_local(async move {
+                                let mut last = Instant::now() - Duration::from_secs(60);
+                                while let Some(m) = st.next().await {
+                                    if last.elapsed().as_secs_f64() < min_dt {
+                                        continue;
+                                    }
+                                    last = Instant::now();
+                                    if !m.format.to_ascii_lowercase().contains("jp") {
+                                        continue; // png etc.: browsers show it too, but MJPEG needs jpeg
+                                    }
+                                    if let Err(mpsc::TrySendError::Disconnected(_)) = out.try_send(m.data) {
+                                        break;
+                                    }
+                                }
+                            });
+                        }),
+                        "sensor_msgs/msg/Image" => node.subscribe::<r2r::sensor_msgs::msg::Image>(&topic, qos).map(|mut st| {
+                            let _ = sp.spawn_local(async move {
+                                let mut last = Instant::now() - Duration::from_secs(60);
+                                while let Some(m) = st.next().await {
+                                    if last.elapsed().as_secs_f64() < min_dt {
+                                        continue;
+                                    }
+                                    last = Instant::now();
+                                    let Some(jpg) = ur_pit_ros::image_to_jpeg(&m.encoding, m.width as usize, m.height as usize, m.step as usize, &m.data, 640) else { continue };
+                                    if let Err(mpsc::TrySendError::Disconnected(_)) = out.try_send(jpg) {
+                                        break;
+                                    }
+                                }
+                            });
+                        }),
+                        _ => Err(r2r::Error::RCL_RET_INVALID_ARGUMENT),
+                    };
+                    let _ = reply.send(started.map_err(|_| format!("{topic}: not an image topic right now (type {ty:?})")));
                 }
                 WinReq::Publish { topic, ty, msg, reply } => {
                     let key = format!("{topic}|{ty}");
