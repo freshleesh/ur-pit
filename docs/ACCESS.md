@@ -72,6 +72,10 @@ certificate from `http://<car>.local:7600/ca.crt`:
      <img src="img/cert/macos-1-add.png" width="480" alt="macOS: add the certificate to the login keychain">
   2. **Keychain Access** → find `Caddy Local Authority - … Root` → double-click → **Trust** →
      "When using this certificate": **Always Trust** → close (asks for your password). Adding alone is not enough.
+
+     Before that it shows "This root certificate is not trusted":
+
+     <img src="img/cert/macos-2-untrusted.png" width="560" alt="macOS: the Caddy root in the login keychain, not trusted yet">
   3. Quit the browser (Cmd+Q) and open `https://<car>.local/`: a lock, no warning.
 - Windows: open the file → Install Certificate → Local Machine → "Trusted Root Certification Authorities".
 - Linux (Chrome): Settings → Privacy and security → Security → Manage certificates → Authorities → Import.

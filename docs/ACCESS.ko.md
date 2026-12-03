@@ -71,6 +71,10 @@ ur status    # 켜져 있는지, 비밀번호가 있는지, 열 주소
      <img src="img/cert/macos-1-add.png" width="480" alt="macOS: 로그인 키체인에 인증서 추가">
   2. **키체인 접근** → `Caddy Local Authority - … Root` 찾기 → 더블클릭 → **신뢰** → "이 인증서 사용 시": **항상 신뢰**
      → 창 닫기(비밀번호 입력). 추가만 해서는 "주의 요함"이 그대로입니다.
+
+     바꾸기 전에는 "이 루트 인증서는 신뢰되지 않음"으로 보입니다:
+
+     <img src="img/cert/macos-2-untrusted.png" width="560" alt="macOS: 로그인 키체인의 Caddy 루트, 아직 신뢰 안 됨">
   3. 브라우저를 완전히 종료(Cmd+Q)하고 `https://<차>.local/`을 열면 경고 없이 자물쇠가 보입니다.
 - Windows: 파일 열기 → 인증서 설치 → 로컬 컴퓨터 → "신뢰할 수 있는 루트 인증 기관"
 - Linux(Chrome): 설정 → 개인정보 및 보안 → 보안 → 인증서 관리 → 기관 → 가져오기
