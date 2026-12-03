@@ -327,6 +327,11 @@ export function App() {
           </>)}
         </div>
       )}
+      {lite?.locked && (
+        <div style={{ background: '#5a3a08', color: '#ffd9a0', padding: '4px 12px', fontSize: 13, fontWeight: 700 }}>
+          RACE LOCK: the car refuses every command except E-STOP. Unlock with the LOCKED button.
+        </div>
+      )}
       {needLogin && passwordLogin && <LoginDialog carName={staticInfo?.board ?? 'ur-pit'} onLogin={doLogin} />}
       <Header
         staticInfo={staticInfo}
@@ -358,6 +363,17 @@ export function App() {
             showToast(`E-STOP: ${stoppedTxt}`);
           } catch (err) {
             showToast(`E-STOP error: ${(err as Error).message}`);
+          }
+        }}
+        onLockToggle={async () => {
+          const on = !lite?.locked;
+          if (on && !window.confirm('Race lock: every command (start/stop, params, buttons, terminal) is refused until unlocked. E-STOP still works. Lock?')) return;
+          try {
+            const r = await fetch('/api/lock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, on }) });
+            const j = await r.json();
+            showToast(j.ok ? (j.locked ? 'Race lock ON' : 'Race lock off') : `Lock: ${j.error}`);
+          } catch (err) {
+            showToast(`Lock error: ${(err as Error).message}`);
           }
         }}
         replayLabel={replayRun ? replayRun.label : null}

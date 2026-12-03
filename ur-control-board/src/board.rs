@@ -112,6 +112,9 @@ pub struct Board {
     /// Variables set on the command line (ur_pit_bin, token, ...): never written to the state file.
     cli_vars: BTreeSet<String>,
     pub vitals: Arc<crate::vitals::Vitals>,
+    /// Race lock: every command is refused except E-STOP and unlock (`<state_dir>/race_lock` while on, so the
+    /// bridge refuses its commands too and a board restart keeps it).
+    lock_file: std::path::PathBuf,
     /// First value read per tunable parameter (shown as the default, used by "reset").
     param_defaults: Mutex<BTreeMap<String, Value>>,
 }
@@ -200,6 +203,7 @@ impl Board {
         }
         let host = std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).unwrap_or_default();
         let auth = crate::auth::Auth::new(crate::password_file(), &state_dir);
+        let lock_file = state_dir.join("race_lock");
         Self {
             man: std::sync::RwLock::new(Arc::new(manifest)),
             sup: Supervisor::new(state_dir),
@@ -227,7 +231,20 @@ impl Board {
             param_defaults: Mutex::new(BTreeMap::new()),
             cli_vars,
             vitals: Default::default(),
+            lock_file,
         }
+    }
+
+    pub fn locked(&self) -> bool {
+        self.lock_file.exists()
+    }
+
+    pub fn set_lock(&self, on: bool) -> Result<(), String> {
+        let r = if on { std::fs::write(&self.lock_file, b"race lock\n") } else { std::fs::remove_file(&self.lock_file).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) };
+        r.map_err(|e| format!("{}: {e}", self.lock_file.display()))?;
+        self.audit("race_lock", json!({"on": on}));
+        self.event(if on { "warn" } else { "info" }, if on { "race lock ON: only E-STOP works".to_string() } else { "race lock off".to_string() });
+        Ok(())
     }
 
     /// Writes the variables and slot variants chosen on the board to `state_file` (if set).
@@ -712,6 +729,9 @@ impl Board {
         }
         if let Some(v) = man.vitals.as_ref().and_then(|c| self.vitals.lite(c)) {
             out["vit"] = v;
+        }
+        if self.locked() {
+            out["locked"] = json!(true);
         }
         out
     }

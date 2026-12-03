@@ -20,6 +20,8 @@ interface HeaderProps {
   onRecToggle: () => void;
   onBookmark: () => void;
   onEstop: () => void;
+  /** Race lock on/off (only E-STOP works while on). */
+  onLockToggle?: () => void;
   replayLabel: string | null;
   onExitReplay: () => void;
 }
@@ -42,6 +44,7 @@ export function Header(props: HeaderProps) {
     onRecToggle,
     onBookmark,
     onEstop,
+    onLockToggle,
     replayLabel,
     onExitReplay,
   } = props;
@@ -164,6 +167,16 @@ export function Header(props: HeaderProps) {
       </label>
       )}
 
+      {onLockToggle && token && (
+        <button
+          className={`btn ${lite?.locked ? 'active' : ''}`}
+          style={{ padding: '3px 8px', fontSize: 11, borderColor: lite?.locked ? '#ffb15c' : undefined, color: lite?.locked ? '#ffb15c' : undefined }}
+          onClick={onLockToggle}
+          title={lite?.locked ? 'Race lock is ON: every command is refused except E-STOP. Click to unlock.' : 'Race lock: refuse every command except E-STOP (for the race)'}
+        >
+          {lite?.locked ? 'LOCKED' : 'LOCK'}
+        </button>
+      )}
       <button className="estop-btn" onClick={onEstop} title="Immediate Emergency Stop (Zero Velocity)">
         E-STOP
       </button>

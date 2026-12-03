@@ -439,7 +439,10 @@ fn run() -> R<()> {
             let (ok, msg) = match &c.cmd {
                 Command::SetInitialPose { x, y, yaw: th, cov } => {
                     let speed = st.borrow().ego.as_ref().map_or(0.0, |e| e.vx.abs());
-                    if speed as f64 > bcfg.initial_pose_max_speed {
+                    // Race lock (board POST /api/lock): no initial pose; channels and recording stay.
+                    if state_dir.join("race_lock").exists() {
+                        (false, "refused: race lock is on".to_string())
+                    } else if speed as f64 > bcfg.initial_pose_max_speed {
                         (false, format!("refused: the car moves at {speed:.2} m/s"))
                     } else {
                         let mut m = r2r::geometry_msgs::msg::PoseWithCovarianceStamped::default();

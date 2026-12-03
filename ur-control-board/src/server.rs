@@ -374,7 +374,24 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
     if req.method == "GET" && matches!(parts.as_slice(), ["api", "lite"] | ["api", "stream"]) && STREAMS.load(Ordering::Relaxed) >= max_streams(b) {
         return json_resp(&mut s, 503, &json!({"ok": false, "error": format!("too many viewers (at most {})", max_streams(b) - 1)}));
     }
+    // Race lock: only stopping, logging in/out and unlocking go through (and reading, which changes nothing).
+    let changes = req.method == "POST" || matches!(parts.as_slice(), ["api", "term"]);
+    let allowed = matches!(parts.as_slice(), ["api", "estop"] | ["api", "login"] | ["api", "logout"] | ["api", "lock"] | ["api", "ping"] | ["api", "probe"]);
+    if changes && !allowed && b.locked() {
+        return json_resp(&mut s, 423, &json!({"ok": false, "error": "race lock is on: only E-STOP works (unlock on the board first)"}));
+    }
     match (req.method.as_str(), parts.as_slice()) {
+        ("POST", ["api", "lock"]) => {
+            // {"token", "on": bool}. Unlocking needs a login like locking.
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            if !token_ok(&body) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "log in first"}));
+            }
+            match b.set_lock(body["on"].as_bool().unwrap_or(true)) {
+                Ok(()) => json_resp(&mut s, 200, &json!({"ok": true, "locked": b.locked()})),
+                Err(e) => json_resp(&mut s, 500, &json!({"ok": false, "error": e})),
+            }
+        }
         ("GET", p) if p.first() != Some(&"api") && p != ["ca.crt"] && web_dir().is_some() => {
             let dir = web_dir().unwrap();
             match serve_web(&mut s, &dir, &req.path, req.gzip) {
