@@ -338,6 +338,9 @@ export interface BoardStatic {
   token_required: boolean;
   /** The car has a password: log in with it (POST /api/login) instead of a shared token. */
   password_login?: boolean;
+  /** Port of the car's HTTPS front end, if it has one; its CA is at /ca.crt when `ca_cert`. */
+  https_port?: number | null;
+  ca_cert?: boolean;
   bridge_channels?: Partial<ChannelConfig> | null;
 }
 

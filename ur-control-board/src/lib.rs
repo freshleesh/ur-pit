@@ -54,6 +54,16 @@ pub fn run(manifest: manifest::Manifest, topics: Arc<topics::TopicTable>, opt: O
 /// Like [`run`], and calls `on_ready` with the board once it exists (the demo feed uses it).
 /// The password file (`UR_PIT_PASSWORD_FILE`). When it holds a password, logins (auth.rs) replace the
 /// shared token: commands and the telemetry need a session obtained with the password.
+/// Port of an HTTPS front end (a TLS proxy such as Caddy forwarding to this board), from `UR_PIT_HTTPS_PORT`.
+pub fn https_port() -> Option<u16> {
+    std::env::var("UR_PIT_HTTPS_PORT").ok().and_then(|v| v.parse().ok())
+}
+
+/// The CA certificate of that HTTPS front end (`UR_PIT_CA_CERT`), served at `/ca.crt` for laptops to trust once.
+pub fn ca_cert_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("UR_PIT_CA_CERT").map(std::path::PathBuf::from).filter(|p| p.is_file())
+}
+
 pub fn password_file() -> Option<std::path::PathBuf> {
     std::env::var_os("UR_PIT_PASSWORD_FILE").map(std::path::PathBuf::from)
 }

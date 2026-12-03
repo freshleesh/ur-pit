@@ -193,7 +193,7 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
         return json_resp(&mut s, 503, &json!({"ok": false, "error": format!("too many viewers (at most {})", max_streams(b) - 1)}));
     }
     match (req.method.as_str(), parts.as_slice()) {
-        ("GET", p) if p.first() != Some(&"api") && web_dir().is_some() => {
+        ("GET", p) if p.first() != Some(&"api") && p != ["ca.crt"] && web_dir().is_some() => {
             let dir = web_dir().unwrap();
             match serve_web(&mut s, &dir, &req.path, req.gzip) {
                 Some(r) => r,
@@ -277,6 +277,14 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
             }
             Ok(())
         }
+        ("GET", ["ca.crt"]) => match crate::ca_cert_file().and_then(|f| std::fs::read(f).ok()) {
+            Some(pem) => {
+                write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/x-x509-ca-cert\r\nContent-Disposition: attachment; filename=\"ur-pit-{}-ca.crt\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                       b.manifest().board.split_whitespace().next().unwrap_or("car"), pem.len())?;
+                s.write_all(&pem)
+            }
+            None => json_resp(&mut s, 404, &json!({"ok": false, "error": "no HTTPS CA on this car"})),
+        },
         ("GET", ["api", "static"]) => {
             let mut v = b.static_info();
             if let (Some(o), Value::Object(extra)) = (v.as_object_mut(), b.static_v2()) {

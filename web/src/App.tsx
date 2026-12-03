@@ -199,9 +199,13 @@ export function App() {
           },
           () => {},
         );
-        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        // Over HTTPS everything goes through the one TLS front end (Caddy): telemetry at wss://<host>/telemetry.
+        // Over plain HTTP the bridge's own port.
         const wsPort = st.ws_port || 7400;
-        tel.connect(`${proto}//${window.location.hostname}:${wsPort}`, token, initCh);
+        const telUrl = window.location.protocol === 'https:'
+          ? `wss://${window.location.host}/telemetry`
+          : `ws://${window.location.hostname}:${wsPort}`;
+        tel.connect(telUrl, token, initCh);
       } catch {
         const wsOverride = new URLSearchParams(window.location.search).get('ws');
         if (wsOverride) {
@@ -311,6 +315,15 @@ export function App() {
 
   return (
     <div className="app-shell">
+      {staticInfo?.https_port && window.location.protocol === 'http:' && (
+        <div style={{ padding: '6px 14px', fontSize: 13, background: 'rgba(255,170,60,0.14)', borderBottom: '1px solid rgba(255,170,60,0.4)' }}>
+          This connection is not encrypted.{' '}
+          <a href={`https://${window.location.hostname}${staticInfo.https_port === 443 ? '' : `:${staticInfo.https_port}`}/`} style={{ color: 'inherit', fontWeight: 700 }}>Open over HTTPS</a>
+          {staticInfo.ca_cert && (<>
+            {' '}· first time on this laptop: <a href="/ca.crt" style={{ color: 'inherit', fontWeight: 700 }}>install this car's certificate</a> (see docs/ACCESS.md)
+          </>)}
+        </div>
+      )}
       {needLogin && passwordLogin && <LoginDialog carName={staticInfo?.board ?? 'ur-pit'} onLogin={doLogin} />}
       <Header
         staticInfo={staticInfo}
