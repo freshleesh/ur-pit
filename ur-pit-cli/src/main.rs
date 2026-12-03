@@ -6,6 +6,7 @@
 //!   ur-pit info    RUN.urtel [--json]
 //!   ur-pit password set [--file F]        set the car's password (default ~/.config/ur-pit/password, 0600)
 //!   ur-pit login   --board HOST[:7600] [--password-file F]   print a session (use it as --token)
+//!   ur-pit init    --board HOST[:7600] [--password-file F]   a ur-pit.yaml draft from the car's ROS graph
 //! With a password on the car, watch / rec take --board HOST[:7600] [--password-file F] instead of
 //! --token: they log in (the password never leaves this machine) and use the session.
 //!   ur-pit analyze RUN.urtel [--json]
@@ -80,6 +81,7 @@ fn main() {
         "rec" => rec(&args),
         "password" => password(&args),
         "login" => login_cmd(&args),
+        "init" => init_cmd(&args),
         "info" => info(&args),
         "analyze" => analyze(&args),
         _ => usage(),
@@ -143,6 +145,24 @@ fn login_cmd(args: &Args) -> Result<(), String> {
     let b = args.opts.get("board").ok_or("--board HOST[:7600] is required")?;
     let f = args.opts.get("password-file").map(std::path::PathBuf::from).unwrap_or_else(default_password_file);
     println!("{}", login(b, &f)?);
+    Ok(())
+}
+
+/// `ur-pit init --board HOST`: a ur-pit.yaml draft from the car's running ROS graph, on stdout.
+fn init_cmd(args: &Args) -> Result<(), String> {
+    let board = args.opts.get("board").ok_or("usage: ur-pit init --board HOST[:7600] [--password-file F] > ur-pit.yaml")?;
+    let token = token(args)?;
+    let host = if board.contains(':') { board.clone() } else { format!("{board}:7600") };
+    let mut st = std::net::TcpStream::connect(&host).map_err(|e| format!("{host}: {e}"))?;
+    use std::io::{Read, Write};
+    write!(st, "GET /api/init?token={token} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").map_err(|e| e.to_string())?;
+    let mut resp = String::new();
+    st.read_to_string(&mut resp).map_err(|e| e.to_string())?;
+    let (head, body) = resp.split_once("\r\n\r\n").unwrap_or((&resp, ""));
+    if !head.starts_with("HTTP/1.1 200") {
+        return Err(format!("{host}: {}", body.trim()));
+    }
+    print!("{body}");
     Ok(())
 }
 

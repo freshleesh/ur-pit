@@ -220,6 +220,21 @@ export function ControlBoardView({ board, staticInfo, lite, token, onRefreshStat
   return (
     <div className="board-layout">
       <div className="panel" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <button
+          className="btn"
+          title="Read ur-pit.yaml again; running modules keep running"
+          onClick={async () => {
+            const r = await fetch('/api/reload', { method: 'POST', body: JSON.stringify({ token }) });
+            const j = await r.json();
+            if (j.ok) {
+              const x = j.reload;
+              onToast(`Config reloaded: ${x.added.length} added, ${x.removed.length} removed, ${x.changed.length} changed`);
+              onRefreshStatic();
+            } else onToast(`Reload refused: ${j.error}`);
+          }}
+        >
+          Reload config
+        </button>
         <span style={{ fontWeight: 800, color: 'var(--brand)', letterSpacing: 0.7 }}>ACTIONS</span>
         {staticInfo.actions
           .filter((a) => !a.bypass_confirm)

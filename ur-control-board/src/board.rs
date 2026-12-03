@@ -108,6 +108,7 @@ pub struct Board {
     param_sink: Mutex<Option<Arc<dyn ParamSink>>>,
     ros_window: Mutex<Option<Arc<dyn RosWindow>>>,
     pub bags: crate::bags::Bags,
+    config_path: Mutex<Option<std::path::PathBuf>>,
     /// First value read per tunable parameter (shown as the default, used by "reset").
     param_defaults: Mutex<BTreeMap<String, Value>>,
 }
@@ -217,6 +218,7 @@ impl Board {
             param_sink: Mutex::new(None),
             ros_window: Mutex::new(None),
             bags: Default::default(),
+            config_path: Mutex::new(None),
             param_defaults: Mutex::new(BTreeMap::new()),
         }
     }
@@ -1133,6 +1135,32 @@ impl Board {
         let all_moving_ok = !names.is_empty()
             && names.iter().all(|n| m.tunable_params.iter().any(|p| p.allow_while_moving && norm(&p.node) == norm(node) && &p.param == n));
         if all_moving_ok { Ok(()) } else { self.stopped(&format!("changing parameters of {node}")) }
+    }
+
+    /// The manifest file, so the config can be read again without a restart (`reload`).
+    pub fn set_config_path(&self, p: std::path::PathBuf) {
+        *self.config_path.lock().unwrap() = Some(p);
+    }
+
+    /// Reads the manifest file again, keeping the current variables and slot choices. Running modules keep running;
+    /// changed launch lines take effect at their next start. Returns what changed.
+    pub fn reload(&self) -> Result<Value, String> {
+        let path = self.config_path.lock().unwrap().clone().ok_or("this board does not know its config file")?;
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let cur = self.manifest();
+        let active: BTreeMap<String, String> = cur.slots.iter().map(|s| (s.id.clone(), s.active.clone())).collect();
+        let next = Manifest::build(&text, &cur.var_overrides, &active).or_else(|_| Manifest::build(&text, &cur.var_overrides, &BTreeMap::new()))?;
+        let as_map = |m: &Manifest| -> BTreeMap<String, String> { m.modules.iter().map(|x| (x.id.clone(), serde_json::to_string(x).unwrap_or_default())).collect() };
+        let (a, b) = (as_map(&cur), as_map(&next));
+        let added: Vec<&String> = b.keys().filter(|k| !a.contains_key(*k)).collect();
+        let removed: Vec<&String> = a.keys().filter(|k| !b.contains_key(*k)).collect();
+        let changed: Vec<&String> = b.iter().filter(|(k, v)| a.get(*k).is_some_and(|x| x != *v)).map(|(k, _)| k).collect();
+        let still_running: Vec<&String> = removed.iter().copied().filter(|id| self.sup.view(id).state == ProcState::Running).collect();
+        let summary = json!({"added": added, "removed": removed, "changed": changed, "removed_but_running": still_running});
+        *self.man.write().unwrap() = Arc::new(next);
+        self.audit("reload", summary.clone());
+        self.event("info", format!("config reloaded: {} added, {} removed, {} changed", added.len(), removed.len(), changed.len()));
+        Ok(summary)
     }
 
     pub fn bags_dir(&self) -> std::path::PathBuf {

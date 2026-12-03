@@ -232,6 +232,7 @@ fn run() -> R<()> {
         .collect();
     let manifest = Manifest::with_vars(&text, &vars).map_err(|e| format!("{path}: {e}"))?;
     let odom_topic = manifest.bridge.as_ref().and_then(|b| b["topics"]["ego_odom"].as_str().map(String::from));
+    let cfg_path = path.clone();
     let opt = ur_control_board::Options {
         bind: p_str(&node, "bind", "0.0.0.0:7600"),
         token: p_str(&node, "token", ""),
@@ -270,6 +271,7 @@ fn run() -> R<()> {
                 b.set_action_sink(Box::new(move |spec: &PublishSpec| act_tx.lock().unwrap().send(spec.clone()).map_err(|e| e.to_string())));
                 b.set_param_sink(sink);
                 b.set_ros_window(window);
+                b.set_config_path(std::path::PathBuf::from(&cfg_path));
                 *cell.lock().unwrap() = Some(b);
             });
             ur_control_board::run_with(manifest, t, opt, Some(s), Some(on_ready))

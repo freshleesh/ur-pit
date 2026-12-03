@@ -245,6 +245,60 @@ fn ros2_cli(args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// A ur-pit.yaml draft: one module per node that publishes (its topics as provides), bridge topics guessed by
+/// type. Launch lines are left as TODO.
+fn draft_manifest(graph: &Value, host: &str) -> String {
+    use std::collections::BTreeMap;
+    let skip = |t: &str| ["/rosout", "/parameter_events"].contains(&t) || t.starts_with("/ur_pit");
+    let mut by_node: BTreeMap<String, Vec<(String, String, bool)>> = BTreeMap::new();
+    let mut first_of: BTreeMap<String, String> = BTreeMap::new();
+    for t in graph["topics"].as_array().cloned().unwrap_or_default() {
+        let name = t["name"].as_str().unwrap_or("").to_string();
+        let ty = t["types"][0].as_str().unwrap_or("").to_string();
+        if skip(&name) {
+            continue;
+        }
+        first_of.entry(ty.clone()).or_insert(name.clone());
+        for p in t["publishers"].as_array().cloned().unwrap_or_default() {
+            let node = p["node"].as_str().unwrap_or("").replace("//", "/");
+            if node.contains("ur_pit") || node.contains("_ros2cli") {
+                continue;
+            }
+            let latched = p["durability"].as_str() == Some("TransientLocal");
+            by_node.entry(node).or_default().push((name.clone(), ty.clone(), latched));
+        }
+    }
+    let id = |n: &str| n.trim_start_matches('/').replace('/', "_");
+    let mut y = format!("# ur-pit.yaml draft from the running ROS graph of {host} (ur-pit init). Fill in each launch: with\n# the command that starts the node (several nodes of one launch file can be one module), set layers,\n# requires: (topics a module needs) and the motion_topic, then remove what you do not want on the board.\nboard: {host} · draft\nmode: real\n");
+    let motion = by_node.values().flatten().find(|(_, ty, _)| ty.ends_with("AckermannDriveStamped") || ty.ends_with("/Twist")).map(|(n, _, _)| n.clone());
+    if let Some(m) = &motion {
+        y += &format!("motion_topic: {m}            # the command that moves the car (e-stop zeros it)\n");
+    }
+    y += "layers:\n  - {id: low_level, name: Low-level}\n  - {id: state, name: State estimation}\n  - {id: planning, name: Planning}\n  - {id: control, name: Control}\n  - {id: tools, name: Tools, aside: true}\nmodules:\n";
+    for (node, topics) in &by_node {
+        y += &format!("  - id: {}\n    name: {node}\n    layer: low_level\n    nodes: [{}]\n    launch: [TODO]\n    provides:\n", id(node), node.rsplit('/').next().unwrap_or(node));
+        for (t, ty, latched) in topics {
+            y += &format!("      - {{topic: {t}, type: {ty}{}}}\n", if *latched { ", latched: true" } else { "" });
+        }
+    }
+    y += "bridge:\n  ws_port: 7401\n  topics:\n";
+    for (key, ty) in [("ego_odom", "nav_msgs/msg/Odometry"), ("scan", "sensor_msgs/msg/LaserScan"), ("map", "nav_msgs/msg/OccupancyGrid"), ("pointcloud3d", "sensor_msgs/msg/PointCloud2"), ("cmd_applied", "ackermann_msgs/msg/AckermannDriveStamped")] {
+        if let Some(t) = first_of.get(ty) {
+            y += &format!("    {key}: {t}\n");
+        }
+    }
+    let paths: Vec<&String> = first_of.iter().filter(|(ty, _)| ty.ends_with("/Path")).map(|(_, t)| t).collect();
+    let all_paths: Vec<String> = graph["topics"].as_array().cloned().unwrap_or_default().iter().filter(|t| t["types"][0].as_str().is_some_and(|x| x.ends_with("/Path")) && !skip(t["name"].as_str().unwrap_or(""))).filter_map(|t| t["name"].as_str().map(String::from)).collect();
+    let markers: Vec<String> = graph["topics"].as_array().cloned().unwrap_or_default().iter().filter(|t| t["types"][0].as_str().is_some_and(|x| x.ends_with("/MarkerArray"))).filter_map(|t| t["name"].as_str().map(String::from)).collect();
+    if !paths.is_empty() {
+        y += &format!("    overlay_paths: [{}]\n", all_paths.join(", "));
+    }
+    if !markers.is_empty() {
+        y += &format!("    overlay_markers: [{}]\n", markers.join(", "));
+    }
+    y
+}
+
 fn preset_path(b: &Board, name: &str) -> Result<std::path::PathBuf, String> {
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) || name.starts_with('.') {
         return Err("preset names use letters, digits, - _ .".into());
@@ -678,6 +732,27 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
                     Ok(())
                 }
                 Err(e) => json_resp(&mut s, 404, &json!({"ok": false, "error": e})),
+            }
+        }
+        // ---- a manifest draft from the running ROS graph (ur-pit init) ----
+        ("GET", ["api", "init"]) => {
+            if !b.view_ok(&q("token").unwrap_or_default()) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "log in first"}));
+            }
+            match b.ros_window().map(|w| w.graph()) {
+                Some(Ok(g)) => respond(&mut s, 200, "text/yaml; charset=utf-8", draft_manifest(&g, &b.host).as_bytes()),
+                Some(Err(e)) => json_resp(&mut s, 500, &json!({"ok": false, "error": e})),
+                None => json_resp(&mut s, 503, &json!({"ok": false, "error": "no ROS window on this board"})),
+            }
+        }
+        ("POST", ["api", "reload"]) => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            if !token_ok(&body) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
+            }
+            match b.reload() {
+                Ok(v) => json_resp(&mut s, 200, &json!({"ok": true, "reload": v})),
+                Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
             }
         }
         ("GET", ["api", "term"]) => {
