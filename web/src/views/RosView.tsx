@@ -17,7 +17,7 @@ export interface WatchEvent {
   msg: Record<string, unknown>;
 }
 
-type Sub = 'topics' | 'plot' | 'logs' | 'params' | 'nodes' | 'camera' | 'bags';
+type Sub = 'topics' | 'plot' | 'logs' | 'params' | 'nodes' | 'tf' | 'camera' | 'bags';
 
 /** The car's ROS graph in the browser (rqt-style tools); everything subscribes only while it is open. */
 export function RosView(props: { token: string }) {
@@ -37,6 +37,7 @@ export function RosView(props: { token: string }) {
             ['logs', 'Logs'],
             ['params', 'Params'],
             ['nodes', 'Nodes & services'],
+            ['tf', 'TF tree'],
             ['camera', 'Camera'],
             ['bags', 'Bags'],
           ] as [Sub, string][]
@@ -52,6 +53,7 @@ export function RosView(props: { token: string }) {
         {sub === 'logs' && <LogsPanel token={props.token} />}
         {sub === 'params' && <ParamsPanel token={props.token} />}
         {sub === 'nodes' && <NodesPanel token={props.token} />}
+        {sub === 'tf' && <TfTreePanel token={props.token} />}
         {sub === 'camera' && <CameraPanel token={props.token} />}
         {sub === 'bags' && <BagsPanel token={props.token} />}
       </div>
@@ -1014,6 +1016,113 @@ function BagsPanel(props: { token: string }) {
         </table>
         {!list?.bags.length && <div style={{ fontSize: 12, opacity: 0.6 }}>no bags yet</div>}
       </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- TF tree (rqt_tf_tree / view_frames)
+
+interface TfLink {
+  parent: string;
+  child: string;
+  isStatic: boolean;
+  x: number; y: number; z: number;
+  yawDeg: number;
+  last: number; // car time of the last message
+  stampAge: number | null; // receive time - header stamp
+  times: number[]; // receive times for the rate (last 5 s)
+}
+
+/** The TF tree from /tf and /tf_static: parent -> child, static or dynamic, rate, age, offset. */
+function TfTreePanel(props: { token: string }) {
+  const links = useRef(new Map<string, TfLink>());
+  const [now, setNow] = useState(0);
+  const [, setTick] = useState(0);
+  const onMsg = useCallback((isStatic: boolean) => (ev: WatchEvent) => {
+    type Tr = { header: { frame_id: string; stamp?: { sec: number; nanosec: number } }; child_frame_id: string; transform: { translation: { x: number; y: number; z: number }; rotation: { x: number; y: number; z: number; w: number } } };
+    const raw = (ev.msg as { transforms?: Tr[] | { _head?: Tr[] } }).transforms;
+    const trs: Tr[] = Array.isArray(raw) ? raw : raw?._head ?? [];
+    for (const tr of trs) {
+      const child = tr.child_frame_id.replace(/^\//, '');
+      const parent = tr.header.frame_id.replace(/^\//, '');
+      const q = tr.transform.rotation;
+      const yaw = Math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z));
+      const st = tr.header.stamp;
+      const old = links.current.get(child);
+      const times = old && !isStatic ? [...old.times.filter((t) => t > ev.t - 5), ev.t] : [ev.t];
+      links.current.set(child, {
+        parent, child, isStatic,
+        x: tr.transform.translation.x, y: tr.transform.translation.y, z: tr.transform.translation.z,
+        yawDeg: (yaw * 180) / Math.PI,
+        last: ev.t,
+        stampAge: st && (st.sec || st.nanosec) ? ev.t - (st.sec + st.nanosec * 1e-9) : null,
+        times,
+      });
+    }
+    setNow((n) => Math.max(n, ev.t));
+  }, []);
+  const onStatic = useMemo(() => onMsg(true), [onMsg]);
+  const onDynamic = useMemo(() => onMsg(false), [onMsg]);
+  const errS = useWatchEach(props.token, '/tf_static', onStatic);
+  const errD = useWatchEach(props.token, '/tf', onDynamic);
+  useEffect(() => {
+    const id = setInterval(() => setTick((x) => x + 1), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const all = [...links.current.values()];
+  const children = new Map<string, TfLink[]>();
+  for (const l of all) children.set(l.parent, [...(children.get(l.parent) ?? []), l]);
+  const childSet = new Set(all.map((l) => l.child));
+  const roots = [...new Set(all.map((l) => l.parent))].filter((f) => !childSet.has(f)).sort();
+  // A frame with two parents cannot happen in this map (keyed by child); a cycle leaves frames unreachable.
+  const shown = new Set<string>();
+  const rows: { frame: string; depth: number; link?: TfLink }[] = [];
+  const walk = (f: string, depth: number, link?: TfLink) => {
+    if (shown.has(f) || depth > 32) return;
+    shown.add(f);
+    rows.push({ frame: f, depth, link });
+    for (const c of (children.get(f) ?? []).sort((a, b) => a.child.localeCompare(b.child))) walk(c.child, depth + 1, c);
+  };
+  roots.forEach((r) => walk(r, 0));
+  const cyclic = all.filter((l) => !shown.has(l.child));
+  const rate = (l: TfLink) => (l.times.length > 1 ? (l.times.length - 1) / Math.max(1e-3, l.times[l.times.length - 1] - l.times[0]) : 0);
+  const stale = (l: TfLink) => !l.isStatic && now - l.last > 1.0;
+
+  return (
+    <div className="panel" style={{ padding: 12, height: '100%', overflow: 'auto' }}>
+      <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 8, fontSize: 12 }}>
+        <b>{all.length} transforms · {roots.length} tree{roots.length === 1 ? '' : 's'}</b>
+        {roots.length > 1 && <span style={{ color: '#ffb15c' }}>more than one root: these frames are not connected ({roots.join(', ')})</span>}
+        {cyclic.length > 0 && <span style={{ color: '#ff7a7a' }}>cycle: {cyclic.map((l) => l.child).join(', ')}</span>}
+        <span style={{ opacity: 0.6 }}>/tf and /tf_static, every message, only while this page is open</span>
+        <button className="btn" onClick={() => { links.current.clear(); setNow(0); }}>Clear</button>
+      </div>
+      {(errS || errD) && <div style={{ color: '#ffb15c', fontSize: 12 }}>{errS ? `/tf_static: ${errS}` : ''} {errD ? `/tf: ${errD}` : ''}</div>}
+      {!all.length ? (
+        <div style={{ opacity: 0.7 }}>No transforms yet (start the drivers or the static TF module).</div>
+      ) : (
+        <table className="mono" style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
+          <thead>
+            <tr style={{ textAlign: 'left', opacity: 0.7 }}>
+              <th>frame</th><th>kind</th><th>rate</th><th>last</th><th>stamp age</th><th>x, y, z (m)</th><th>yaw</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(({ frame, depth, link }) => (
+              <tr key={frame} style={{ borderTop: '1px solid rgba(39,51,77,0.5)', color: link && stale(link) ? '#ffb15c' : undefined }}>
+                <td style={{ paddingLeft: 6 + depth * 18 }}>{depth ? '└ ' : ''}<b>{frame}</b></td>
+                <td>{link ? (link.isStatic ? 'static' : 'dynamic') : 'root'}</td>
+                <td>{link && !link.isStatic ? `${rate(link).toFixed(1)} Hz` : ''}</td>
+                <td>{link && !link.isStatic ? `${(now - link.last).toFixed(1)} s ago` : ''}</td>
+                <td>{link?.stampAge != null && !link.isStatic ? `${(link.stampAge * 1e3).toFixed(0)} ms` : ''}</td>
+                <td>{link ? `${link.x.toFixed(3)}, ${link.y.toFixed(3)}, ${link.z.toFixed(3)}` : ''}</td>
+                <td>{link ? `${link.yawDeg.toFixed(1)}°` : ''}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </div>
   );
 }

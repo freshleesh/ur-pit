@@ -66,7 +66,7 @@ board with them (`UR_PIT_EXTRA_MSGS`).
 | Tab | Instead of |
 |---|---|
 | RACE: map, scan, cloud, **+ Display** (any Path / Pose / Odometry / LaserScan / Marker topic), TF, Goal, Waypoints, Measure, Initial Pose | RViz |
-| ROS: Topics (list, live message, rate, bandwidth, age), Plot, Logs (`/rosout`), Diagnostics, Params (+ presets), Nodes & services, Camera, Bags | rqt, `ros2 topic/param/service/bag` |
+| ROS: Topics (list, live message, rate, bandwidth, age), Plot, Logs (`/rosout`), Diagnostics, Params (+ presets), Nodes & services, TF tree, Camera, Bags | rqt, rqt_tf_tree, `ros2 topic/param/service/bag` |
 | CONTROL BOARD: start/stop modules, dependencies, slots (e.g. which lidar), E-STOP | launch files by hand |
 | TERMINAL | ssh |
 

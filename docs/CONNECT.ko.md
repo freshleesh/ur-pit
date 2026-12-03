@@ -66,7 +66,7 @@ bridge:
 | 탭 | 대신하는 것 |
 |---|---|
 | RACE: 지도, 스캔, 점구름, **+ Display**(아무 Path / Pose / Odometry / LaserScan / Marker 토픽), TF, Goal, Waypoints, Measure, Initial Pose | RViz |
-| ROS: Topics(목록, 실시간 메시지, 주기, 대역폭, 나이), Plot, Logs(`/rosout`), Diagnostics, Params(+ 프리셋), Nodes & services, Camera, Bags | rqt, `ros2 topic/param/service/bag` |
+| ROS: Topics(목록, 실시간 메시지, 주기, 대역폭, 나이), Plot, Logs(`/rosout`), Diagnostics, Params(+ 프리셋), Nodes & services, TF tree, Camera, Bags | rqt, rqt_tf_tree, `ros2 topic/param/service/bag` |
 | CONTROL BOARD: 모듈 켜기·끄기, 의존 관계, 슬롯(어느 라이다 등), E-STOP | launch 파일 손으로 |
 | TERMINAL | ssh |
 
