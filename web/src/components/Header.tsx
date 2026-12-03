@@ -1,6 +1,6 @@
 import type { BoardLite, BoardStatic, LinkKind } from '../protocol/types';
 
-export type TabId = 'race' | 'board' | 'bridge' | 'tune' | 'term';
+export type TabId = 'race' | 'board' | 'bridge' | 'tune' | 'ros' | 'term';
 
 interface HeaderProps {
   staticInfo: BoardStatic | null;
@@ -69,6 +69,7 @@ export function Header(props: HeaderProps) {
             ['board', 'CONTROL BOARD'],
             ['bridge', 'BRIDGE'],
             ['tune', 'TUNE & MAPS'],
+            ['ros', 'ROS'],
             ['term', 'TERMINAL'],
           ] as [TabId, string][]
         ).map(([id, label]) => (

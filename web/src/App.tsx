@@ -16,6 +16,7 @@ import { ControlBoardView } from './views/ControlBoardView';
 import { RaceView } from './views/RaceView';
 import { TuneMapsView } from './views/TuneMapsView';
 import { lazy, Suspense } from 'react';
+const RosView = lazy(() => import('./views/RosView').then((m) => ({ default: m.RosView })));
 const TerminalView = lazy(() => import('./views/TerminalView').then((m) => ({ default: m.TerminalView })));
 
 const DEFAULT_CHANNELS: ChannelConfig = {
@@ -427,6 +428,12 @@ export function App() {
             onUpdateChannels={pushChannels}
             onToast={showToast}
           />
+        )}
+
+        {activeTab === 'ros' && (
+          <Suspense fallback={<div style={{ padding: 16 }}>loading…</div>}>
+            <RosView token={token} />
+          </Suspense>
         )}
 
         {activeTab === 'term' && (

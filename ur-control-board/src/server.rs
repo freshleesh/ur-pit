@@ -65,6 +65,30 @@ impl Req {
     }
 }
 
+/// Percent-decoding of a query value (`%2Fodom` -> `/odom`, `+` -> space).
+fn url_decode(v: &str) -> String {
+    let b = v.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < b.len() && v.is_char_boundary(i + 1) && v.is_char_boundary(i + 3) => {
+                match u8::from_str_radix(&v[i + 1..i + 3], 16) {
+                    Ok(x) => {
+                        out.push(x);
+                        i += 2;
+                    }
+                    Err(_) => out.push(b'%'),
+                }
+            }
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn read_req(s: &mut TcpStream) -> std::io::Result<Option<Req>> {
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut r = BufReader::new(s.try_clone()?);
@@ -97,7 +121,7 @@ fn read_req(s: &mut TcpStream) -> std::io::Result<Option<Req>> {
     let (path, q) = target.split_once('?').unwrap_or((&target, ""));
     let query = q.split('&').filter(|x| !x.is_empty()).map(|kv| {
         let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-        (k.to_string(), v.to_string())
+        (url_decode(k), url_decode(v))
     }).collect();
     Ok(Some(Req { method, path: path.to_string(), query, body, gzip, headers }))
 }
