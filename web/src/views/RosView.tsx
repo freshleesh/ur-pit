@@ -286,7 +286,44 @@ function PlotFeed(props: { token: string; topic: string; paused: boolean; onEven
   return null;
 }
 
+/** Numeric fields of a message as plot paths (`a.b`, `c[2]`), at most `max`. */
+function numericPaths(v: unknown, path = '', out: string[] = [], max = 300): string[] {
+  if (out.length >= max) return out;
+  if (typeof v === 'number') out.push(path);
+  else if (Array.isArray(v)) v.slice(0, 16).forEach((x, i) => numericPaths(x, `${path}[${i}]`, out, max));
+  else if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>;
+    if ('_len' in o && '_head' in o) numericPaths(o._head, path, out, max);
+    else for (const [k, x] of Object.entries(o)) numericPaths(x, path ? `${path}.${k}` : k, out, max);
+  }
+  return out;
+}
+
+/** Pick a topic, then one of its numbers, without going through Topics. */
+function PlotAdder(props: { token: string; onAdd: (topic: string, path: string) => void }) {
+  const { topics } = useGraph(props.token);
+  const [topic, setTopic] = useState('');
+  const known = topics.some((t) => t.name === topic);
+  const { ev, err } = useWatch(props.token, known ? topic : null, 2, 16);
+  const paths = useMemo(() => (ev ? numericPaths(ev.msg) : []), [ev]);
+  const [path, setPath] = useState('');
+  useEffect(() => setPath(''), [topic]);
+  return (
+    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+      <span style={{ fontSize: 12, opacity: 0.8 }}>add</span>
+      <input className="input mono" list="plot-topics" placeholder="topic, e.g. /imu/data" value={topic} onChange={(e) => setTopic(e.target.value.trim())} style={{ width: 240 }} />
+      <datalist id="plot-topics">{topics.map((t) => <option key={t.name} value={t.name} />)}</datalist>
+      <select className="input mono" style={{ padding: '2px 4px', minWidth: 220 }} value={path} onChange={(e) => setPath(e.target.value)} disabled={!paths.length}>
+        <option value="">{!known ? 'field (pick a topic)' : err ? 'no messages' : paths.length ? 'field' : 'waiting for a message…'}</option>
+        {paths.map((p) => <option key={p} value={p}>{p}</option>)}
+      </select>
+      <button className="btn" disabled={!known || !path} onClick={() => { props.onAdd(topic, path); setPath(''); }}>Add</button>
+    </div>
+  );
+}
+
 function PlotPanel(props: { token: string; series: PlotSeries[]; setSeries: (f: (s: PlotSeries[]) => PlotSeries[]) => void }) {
+  const add = useCallback((topic: string, path: string) => props.setSeries((cur) => (cur.some((x) => x.topic === topic && x.path === path) ? cur : [...cur, { topic, path }])), [props]);
   const { series } = props;
   const [win, setWin] = useState(30);
   const [paused, setPaused] = useState(false);
@@ -361,7 +398,13 @@ function PlotPanel(props: { token: string; series: PlotSeries[]; setSeries: (f: 
     const legend = setInterval(() => setTick((x) => x + 1), 500);
     return () => { cancelAnimationFrame(raf); clearInterval(legend); };
   }, [series, win]);
-  if (!series.length) return <div className="panel" style={{ padding: 16 }}>Nothing plotted yet: open Topics, pick a topic and click a number in its message.</div>;
+  if (!series.length)
+    return (
+      <div className="panel" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <PlotAdder token={props.token} onAdd={add} />
+        <div style={{ fontSize: 12, opacity: 0.7 }}>Or open Topics, pick a topic and click a number in its message.</div>
+      </div>
+    );
   return (
     <div className="panel" style={{ padding: 10, height: '100%', display: 'flex', flexDirection: 'column', gap: 8 }}>
       {topics.map((t) => <PlotFeed key={t} token={props.token} topic={t} paused={paused} onEvent={onEvent} />)}
@@ -375,6 +418,7 @@ function PlotPanel(props: { token: string; series: PlotSeries[]; setSeries: (f: 
         <button className="btn" onClick={() => { data.current.clear(); }}>Clear</button>
         <span style={{ fontSize: 11, opacity: 0.6 }}>one subscription per topic, up to 20 Hz, only while this page is open</span>
       </div>
+      <PlotAdder token={props.token} onAdd={add} />
       <canvas ref={canvas} style={{ flex: 1, minHeight: 240, width: '100%', borderRadius: 6 }} />
       <div className="mono" style={{ display: 'flex', flexWrap: 'wrap', gap: 14, fontSize: 12 }}>
         {series.map((sr, i) => {
