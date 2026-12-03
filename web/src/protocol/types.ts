@@ -382,6 +382,13 @@ export interface BoardLite {
   rec?: string | null;
   link_kind?: LinkKind;
   bridge_bps?: number;
+  /** Car vitals (manifest `vitals:`): battery voltage and free disk. lvl: ok | warn | low | none. */
+  vit?: {
+    bat?: { v: number | null; lvl: 'ok' | 'warn' | 'low' | 'none' };
+    disk?: { free_gb: number; total_gb: number; lvl: 'ok' | 'warn' };
+  };
+  /** Race lock: the board refuses every command except E-STOP and unlock. */
+  locked?: boolean;
 }
 
 export interface BoardEvent {

@@ -111,6 +111,7 @@ pub struct Board {
     config_path: Mutex<Option<std::path::PathBuf>>,
     /// Variables set on the command line (ur_pit_bin, token, ...): never written to the state file.
     cli_vars: BTreeSet<String>,
+    pub vitals: Arc<crate::vitals::Vitals>,
     /// First value read per tunable parameter (shown as the default, used by "reset").
     param_defaults: Mutex<BTreeMap<String, Value>>,
 }
@@ -225,6 +226,7 @@ impl Board {
             config_path: Mutex::new(None),
             param_defaults: Mutex::new(BTreeMap::new()),
             cli_vars,
+            vitals: Default::default(),
         }
     }
 
@@ -707,6 +709,9 @@ impl Board {
         }
         if !man.vars.is_empty() {
             out["vars"] = json!(man.vars);
+        }
+        if let Some(v) = man.vitals.as_ref().and_then(|c| self.vitals.lite(c)) {
+            out["vit"] = v;
         }
         out
     }

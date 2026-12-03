@@ -19,6 +19,7 @@ pub mod manifest;
 pub mod server;
 pub mod supervisor;
 pub mod topics;
+pub mod vitals;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -93,6 +94,11 @@ pub fn run_with(manifest: manifest::Manifest, topics: Arc<topics::TopicTable>, o
     }
     let token_required = !opt.token.is_empty() || password;
     let board = Arc::new(board::Board::new(manifest, topics, opt.token.clone(), commands, opt.bridge_file.clone(), opt.state_dir.clone()));
+    if let Some(cfg) = board.manifest().vitals.clone() {
+        let disk = cfg.disk.clone().or_else(|| board.manifest().recordings_dir.clone());
+        let w = Arc::downgrade(&board);
+        board.vitals.start(cfg, disk, move || w.upgrade().and_then(|b| b.ros_window()));
+    }
     let stop = stop.unwrap_or_else(server::install_signal_flag);
     eprintln!("[control_board] {} on http://{} (commands {})", board.manifest().board, opt.bind,
               if commands { "on" } else { "off (read-only)" });

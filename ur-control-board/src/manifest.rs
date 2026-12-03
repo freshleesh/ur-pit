@@ -57,6 +57,9 @@ pub struct Manifest {
     /// e.g. the map to localize on. Without it the file's defaults come back at every start.
     #[serde(default)]
     pub state_file: Option<String>,
+    /// Battery voltage and free disk in the header (crate::vitals).
+    #[serde(default)]
+    pub vitals: Option<crate::vitals::VitalsConfig>,
     /// ROS 2 parameters exposed for live tuning.
     #[serde(default)]
     pub tunable_params: Vec<TunableParam>,

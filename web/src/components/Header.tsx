@@ -105,6 +105,19 @@ export function Header(props: HeaderProps) {
         </span>
       </button>
 
+      {lite?.vit?.bat && (
+        <div className="pill mono" title="Battery (manifest vitals.battery): warn and low thresholds from the car's config" style={{ color: lite.vit.bat.lvl === 'low' ? '#ff5d6c' : lite.vit.bat.lvl === 'warn' ? '#ffb15c' : undefined }}>
+          <span className={`dot ${lite.vit.bat.lvl === 'ok' ? 'ok' : lite.vit.bat.lvl === 'warn' ? 'warn' : 'bad'}`} />
+          <span>BAT</span>
+          <b>{lite.vit.bat.v === null ? '--' : `${lite.vit.bat.v.toFixed(1)} V`}</b>
+        </div>
+      )}
+      {lite?.vit?.disk && (
+        <div className="pill mono" title={`Free space on the car's recording disk (of ${lite.vit.disk.total_gb} GB)`} style={{ color: lite.vit.disk.lvl === 'warn' ? '#ffb15c' : undefined }}>
+          <span>DISK</span>
+          <b>{lite.vit.disk.free_gb} GB</b>
+        </div>
+      )}
       <div className="pill mono" title="Network path, telemetry WS state, latency & throughput">
         <span className={`dot ${wsStatus === 'connected' ? 'ok' : wsStatus === 'connecting' ? 'warn' : 'bad'}`} />
         <span>{linkKind}</span>
