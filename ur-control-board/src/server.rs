@@ -218,6 +218,33 @@ impl Drop for StreamGuard {
     }
 }
 
+/// Runs `ros2 <args>` (the board's environment: ROS sourced, the car's DDS settings), up to 10 s.
+fn ros2_cli(args: &[&str]) -> Result<String, String> {
+    let mut child = std::process::Command::new("ros2")
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("ros2: {e}"))?;
+    let t0 = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if t0.elapsed() > Duration::from_secs(10) => {
+                let _ = child.kill();
+                return Err("ros2 did not answer within 10 s".into());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 fn preset_path(b: &Board, name: &str) -> Result<std::path::PathBuf, String> {
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) || name.starts_with('.') {
         return Err("preset names use letters, digits, - _ .".into());
@@ -438,6 +465,25 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
                 }
             }
             Ok(())
+        }
+        // ---- ros2 CLI on demand (graph details r2r does not expose): fixed commands, checked arguments ----
+        ("GET", ["api", "ros", "cli"]) => {
+            if !b.view_ok(&q("token").unwrap_or_default()) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "log in first"}));
+            }
+            let arg = q("arg").unwrap_or_default();
+            let safe = !arg.is_empty() && arg.chars().all(|c| c.is_ascii_alphanumeric() || "/_~".contains(c));
+            let args: Vec<&str> = match q("cmd").as_deref() {
+                Some("nodes") => vec!["node", "list"],
+                Some("node_info") if safe => vec!["node", "info", &arg],
+                Some("services") => vec!["service", "list", "-t"],
+                Some("proto") if safe => vec!["interface", "proto", &arg],
+                _ => return json_resp(&mut s, 400, &json!({"ok": false, "error": "cmd: nodes | node_info&arg=/node | services | proto&arg=pkg/srv/Type"})),
+            };
+            match ros2_cli(&args) {
+                Ok(out) => json_resp(&mut s, 200, &json!({"ok": true, "out": out})),
+                Err(e) => json_resp(&mut s, 500, &json!({"ok": false, "error": e})),
+            }
         }
         ("POST", ["api", "ros", "call"]) => {
             let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();

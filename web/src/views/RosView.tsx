@@ -49,7 +49,7 @@ export function RosView(props: { token: string }) {
         {sub === 'plot' && <PlotPanel token={props.token} series={series} setSeries={setSeries} />}
         {sub === 'logs' && <LogsPanel token={props.token} />}
         {sub === 'params' && <ParamsPanel token={props.token} />}
-        {sub === 'nodes' && <div className="panel" style={{ padding: 16 }}>Coming next.</div>}
+        {sub === 'nodes' && <NodesPanel token={props.token} />}
       </div>
     </div>
   );
@@ -728,6 +728,121 @@ function ParamsPanel(props: { token: string }) {
           </div>
         ))}
         {!presets.length && <div style={{ fontSize: 12, opacity: 0.6 }}>none yet: check parameters, name a preset, Save checked</div>}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- nodes and services
+
+async function cli(token: string, cmd: string, arg = ''): Promise<string> {
+  const r = await fetch(`/api/ros/cli?cmd=${cmd}&arg=${encodeURIComponent(arg)}&token=${encodeURIComponent(token)}`);
+  const j = await r.json();
+  if (!r.ok || !j.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j.out as string;
+}
+
+/** `ros2 node info` → {section: ["/topic: type", ...]} */
+function parseNodeInfo(text: string): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  let cur = '';
+  for (const line of text.split('\n')) {
+    const m = line.match(/^\s{2}(\w[\w ]*):\s*$/);
+    if (m) { cur = m[1]; out[cur] = []; continue; }
+    if (cur && line.trim()) out[cur].push(line.trim());
+  }
+  return out;
+}
+
+/** A JSON starting point from `ros2 interface proto` ("a: 0.0\nb: ''" etc.). */
+function protoToJson(proto: string): string {
+  const o: Record<string, unknown> = {};
+  for (const line of proto.replace(/^"|"$/g, '').split('\n')) {
+    const m = line.match(/^([a-z_][\w]*):\s*(.*)$/);
+    if (!m) continue;
+    const v = m[2].trim();
+    o[m[1]] = v === "''" ? '' : v === 'false' || v === 'true' ? v === 'true' : v === '[]' ? [] : Number.isFinite(Number(v)) && v !== '' ? Number(v) : v.startsWith('{') || v === '' ? {} : v;
+  }
+  return JSON.stringify(o, null, 2);
+}
+
+function NodesPanel(props: { token: string }) {
+  const { token } = props;
+  const [nodes, setNodes] = useState<string[]>([]);
+  const [node, setNode] = useState('');
+  const [info, setInfo] = useState<Record<string, string[]>>({});
+  const [services, setServices] = useState<{ name: string; type: string }[]>([]);
+  const [svc, setSvc] = useState<{ name: string; type: string } | null>(null);
+  const [req, setReq] = useState('{}');
+  const [resp, setResp] = useState('');
+  const [msg, setMsg] = useState('');
+  const [filter, setFilter] = useState('');
+  const refresh = useCallback(async () => {
+    setMsg('asking ros2…');
+    try {
+      setNodes((await cli(token, 'nodes')).split('\n').map((x) => x.trim()).filter((x) => x && !x.includes('/_ros2cli')).sort());
+      setServices((await cli(token, 'services')).split('\n').map((l) => l.match(/^(\S+) \[(.+)\]$/)).filter(Boolean).map((m) => ({ name: m![1], type: m![2] })));
+      setMsg('');
+    } catch (e) {
+      setMsg((e as Error).message);
+    }
+  }, [token]);
+  useEffect(() => { void refresh(); }, [refresh]);
+  const pickNode = async (n: string) => {
+    setNode(n);
+    setInfo({});
+    try { setInfo(parseNodeInfo(await cli(token, 'node_info', n))); } catch (e) { setMsg((e as Error).message); }
+  };
+  const pickSvc = async (x: { name: string; type: string }) => {
+    setSvc(x);
+    setResp('');
+    try { setReq(protoToJson(await cli(token, 'proto', x.type))); } catch { setReq('{}'); }
+  };
+  const call = async () => {
+    if (!svc) return;
+    let body: unknown;
+    try { body = JSON.parse(req); } catch { setResp('request is not valid JSON'); return; }
+    try { setResp(JSON.stringify(await rosCall(token, svc.name, svc.type, body), null, 2)); } catch (e) { setResp((e as Error).message); }
+  };
+  const shownSvc = services.filter((x) => x.name.includes(filter) || x.type.includes(filter));
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: '220px 1fr 1fr', gap: 12, height: '100%' }}>
+      <div className="panel" style={{ padding: 10, overflow: 'auto' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><b>Nodes</b><button className="btn" style={{ padding: '0 8px' }} onClick={() => void refresh()}>Refresh</button></div>
+        <div style={{ fontSize: 11, opacity: 0.7 }}>{msg}</div>
+        {nodes.map((n) => (
+          <div key={n} className="mono" onClick={() => void pickNode(n)} style={{ fontSize: 12, padding: '3px 4px', cursor: 'pointer', background: node === n ? 'rgba(110,139,255,0.18)' : undefined }}>{n}</div>
+        ))}
+      </div>
+      <div className="panel" style={{ padding: 10, overflow: 'auto' }}>
+        <b className="mono">{node || 'pick a node'}</b>
+        {Object.entries(info).map(([sec, items]) => (
+          <div key={sec} style={{ marginTop: 8 }}>
+            <div style={{ fontSize: 12, opacity: 0.7 }}>{sec} ({items.length})</div>
+            {items.map((it) => <div key={it} className="mono" style={{ fontSize: 12, paddingLeft: 8 }}>{it}</div>)}
+          </div>
+        ))}
+      </div>
+      <div className="panel" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 6, minHeight: 0 }}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <b>Services</b>
+          <input className="input" placeholder="filter" value={filter} onChange={(e) => setFilter(e.target.value)} style={{ flex: 1 }} />
+        </div>
+        <div style={{ maxHeight: 220, overflow: 'auto' }}>
+          {shownSvc.map((x) => (
+            <div key={x.name} className="mono" onClick={() => void pickSvc(x)} title={x.type} style={{ fontSize: 12, padding: '2px 4px', cursor: 'pointer', background: svc?.name === x.name ? 'rgba(110,139,255,0.18)' : undefined }}>
+              {x.name} <span style={{ opacity: 0.5 }}>{x.type.replace('/srv/', '/')}</span>
+            </div>
+          ))}
+        </div>
+        {svc && (
+          <>
+            <div className="mono" style={{ fontSize: 12 }}>call <b>{svc.name}</b> ({svc.type})</div>
+            <textarea className="input mono" value={req} onChange={(e) => setReq(e.target.value)} style={{ minHeight: 110, fontSize: 12 }} />
+            <button className="btn" onClick={() => void call()}>Call</button>
+            <pre className="mono" style={{ flex: 1, overflow: 'auto', margin: 0, fontSize: 12, background: 'rgba(0,0,0,0.25)', padding: 8, borderRadius: 6 }}>{resp}</pre>
+          </>
+        )}
       </div>
     </div>
   );
