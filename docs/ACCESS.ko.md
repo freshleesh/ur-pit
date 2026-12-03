@@ -12,17 +12,17 @@
 처음 정할 때와 바꿀 때 같은 명령을 씁니다. 두 번 입력하고, 화면에는 아무것도 보이지 않습니다.
 
 ```bash
-# racestack, unicorn3:
-cars/unicorn3/ur_pit.sh password
-# ur-pit CLI가 있는 차:
-ur-pit password set
+ur password-reset
 ```
 
 랩탑에서 SSH로 할 때(`-t`가 있어야 비밀번호를 칠 수 있습니다):
 
 ```bash
-ssh -t unicorn3@<차-ip> 'cd ~/ur-board-test/unicorn-rs && cars/unicorn3/ur_pit.sh password'
+ssh -t unicorn3@<차-ip> .local/bin/ur password-reset
 ```
+
+`ur`는 racestack에 있는 차용 짧은 명령입니다(`bin/ur`, 차마다 한 번 `bin/ur install`). `ur up | boot | down |
+status | logs`도 있습니다. racestack 없이 쓸 때는 ur-pit CLI의 `ur-pit password set`이 같은 일을 합니다.
 
 - **다시 시작할 필요 없이** 바로 적용됩니다. 다음 로그인부터 새 비밀번호를 씁니다.
 - 로그인해 있던 사람은 지금 보고 있는 화면까지 포함해 **2초 안에 모두 로그아웃**되고, 브라우저가 다시 묻습니다.
@@ -35,7 +35,8 @@ ssh -t unicorn3@<차-ip> 'cd ~/ur-board-test/unicorn-rs && cars/unicorn3/ur_pit.
 ## 비밀번호로 차 켜기
 
 ```bash
-cars/unicorn3/ur_pit.sh up       # boot: 전원을 켤 때마다 다시 시작
+ur up        # 또는 ur boot (전원을 켤 때마다 다시 시작)
+ur status    # 켜져 있는지, 비밀번호가 있는지, 열 주소
 ```
 
 비밀번호가 없으면 스크립트가 시작하지 않습니다. 다른 구성에서는 보드에 `UR_PIT_PASSWORD_FILE=<파일>`로 알려 주면
@@ -63,7 +64,8 @@ cars/unicorn3/ur_pit.sh up       # boot: 전원을 켤 때마다 다시 시작
 
 | 보이는 것 | 이유, 할 일 |
 |---|---|
-| `no password yet: run '... password' first` | 차에서 비밀번호를 정하고 다시 `up`. |
+| `no password yet: run '... password' first` | `ur password-reset` 다음 `ur up`. |
+| `the running ur-pit was started without a password` | 보드가 아직 예전 토큰 방식으로 돌고 있습니다: `ur up`. |
 | `wrong password` | 오타이거나 누가 비밀번호를 바꿨습니다. 바꾼 사람에게 물어보세요. |
 | `too many wrong passwords: wait a minute` | 1분 기다리세요. 그동안은 모든 로그인이 막힙니다. |
 | 로그인 창이 없고 위쪽에 `KEY` 칸이 있음 | 차가 비밀번호 없이(예전 공유 토큰 방식) 돌고 있습니다. 비밀번호를 정하고 보드를 다시 켜세요. |

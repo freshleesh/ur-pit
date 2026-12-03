@@ -12,17 +12,17 @@ telemetry, no commands, no recordings. It also puts no load on the car (measured
 The same command sets the first password and changes it later. Type it twice; nothing is shown on the screen.
 
 ```bash
-# racestack, unicorn3:
-cars/unicorn3/ur_pit.sh password
-# any car with the ur-pit CLI:
-ur-pit password set
+ur password-reset
 ```
 
 From a laptop, over SSH (`-t` so the password can be typed):
 
 ```bash
-ssh -t unicorn3@<car-ip> 'cd ~/ur-board-test/unicorn-rs && cars/unicorn3/ur_pit.sh password'
+ssh -t unicorn3@<car-ip> .local/bin/ur password-reset
 ```
+
+`ur` is racestack's short command for the car (`bin/ur`; once per car: `bin/ur install`). It also has
+`ur up | boot | down | status | logs`. Without racestack: `ur-pit password set` (the ur-pit CLI) does the same.
 
 - Takes effect at once, **no restart**: the next login uses the new password.
 - **Everyone logged in is logged out** within about 2 seconds, live viewers included; their browsers ask again.
@@ -36,7 +36,8 @@ keep it in that form to check logins. Never commit it and never put it in a mani
 ## Start the car with it
 
 ```bash
-cars/unicorn3/ur_pit.sh up       # or boot: start again at every power-on
+ur up        # or: ur boot (start again at every power-on)
+ur status    # running?, password set?, the address to open
 ```
 
 The script refuses to start until a password exists. Other setups: point the board at the file with
@@ -64,7 +65,8 @@ The script refuses to start until a password exists. Other setups: point the boa
 
 | You see | Why, what to do |
 |---|---|
-| `no password yet: run '... password' first` | Set a password on the car, then `up` again. |
+| `no password yet: run '... password' first` | `ur password-reset`, then `ur up`. |
+| `the running ur-pit was started without a password` | The board still runs in the old token mode: `ur up`. |
 | `wrong password` | Typo, or the password was changed. Ask whoever changed it. |
 | `too many wrong passwords: wait a minute` | Wait a minute; all logins are locked meanwhile. |
 | No login box, `KEY` field in the header | The car runs without a password (old shared-token mode). Set one and restart the board. |

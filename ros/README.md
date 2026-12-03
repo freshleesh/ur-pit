@@ -22,7 +22,7 @@ The web viewer: `cd web && npm ci && npm run build` → `web/dist` (precompresse
 ## Run
 
 ```bash
-ur-pit password set                                   # once per car: asked twice, kept in ~/.config/ur-pit/password (0600)
+ur-pit password set                                   # once per car (racestack: ur password-reset); kept in ~/.config/ur-pit/password (0600)
 export UR_PIT_WEB_DIR=$PWD/web/dist UR_PIT_PASSWORD_FILE=~/.config/ur-pit/password
 ros/target/release/ur_pit_board --ros-args -p config:=ur-pit.yaml -p autostart:=true -p vars:=config=$PWD/ur-pit.yaml
 ```
