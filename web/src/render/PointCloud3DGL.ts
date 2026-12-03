@@ -5,6 +5,9 @@ export interface Camera3D {
   pitch: number;
   dist: number;
   chase: boolean;
+  /** Pan of the orbit centre, metres to the right of / ahead of the view (middle-button drag). */
+  panR?: number;
+  panF?: number;
 }
 
 const VS_SRC = `#version 300 es
@@ -173,11 +176,12 @@ export class PointCloud3DGL {
 
     const primary = run.primaryCarName();
     const ego = run.cars.get(primary)?.carAt(t) ?? null;
-    const tx = ego ? ego.x : 0;
-    const ty = ego ? ego.y : 0;
     const tz = 0.25;
-
     const orbitYaw = cam.chase && ego ? ego.yaw + Math.PI + cam.yaw : cam.yaw;
+    // The eye sits at orbitYaw from the target: "ahead" is the opposite direction, "right" 90 deg clockwise of it.
+    const fx = -Math.cos(orbitYaw), fy = -Math.sin(orbitYaw);
+    const tx = (ego ? ego.x : 0) + (cam.panR ?? 0) * fy + (cam.panF ?? 0) * fx;
+    const ty = (ego ? ego.y : 0) - (cam.panR ?? 0) * fx + (cam.panF ?? 0) * fy;
     const cosP = Math.cos(cam.pitch);
     const eye: [number, number, number] = [
       tx + Math.cos(orbitYaw) * cosP * cam.dist,

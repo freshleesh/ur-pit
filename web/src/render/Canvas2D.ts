@@ -17,6 +17,8 @@ export interface Camera2D {
   y: number;
   scale: number; // px per metre
   follow: boolean;
+  /** View rotation (rad, counter-clockwise on screen; right-button drag). */
+  rot?: number;
 }
 
 export interface Canvas2DOptions {
@@ -113,6 +115,13 @@ export class RaceCanvas2D {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#060911';
     ctx.fillRect(0, 0, w, h);
+    // View rotation: everything below is drawn in world-aligned screen coordinates, rotated about the centre.
+    const rot = opts.cam.rot ?? 0;
+    if (rot !== 0) {
+      ctx.translate(w / 2, h / 2);
+      ctx.rotate(-rot);
+      ctx.translate(-w / 2, -h / 2);
+    }
 
     const { run, compareRun, t, cam, vis, poseDrag } = opts;
     const primary = run.primaryCarName();
@@ -129,20 +138,21 @@ export class RaceCanvas2D {
     const gridStep = s > 28 ? 1 : s > 10 ? 2 : 5;
     ctx.strokeStyle = 'rgba(39, 51, 77, 0.45)';
     ctx.lineWidth = 1;
-    const xStart = Math.floor((camX - w / (2 * s)) / gridStep) * gridStep;
-    const xEnd = camX + w / (2 * s);
-    const yStart = Math.floor((camY - h / (2 * s)) / gridStep) * gridStep;
-    const yEnd = camY + h / (2 * s);
+    const half = Math.hypot(w, h) / (2 * s); // covers the view at any rotation
+    const xStart = Math.floor((camX - half) / gridStep) * gridStep;
+    const xEnd = camX + half;
+    const yStart = Math.floor((camY - half) / gridStep) * gridStep;
+    const yEnd = camY + half;
     ctx.beginPath();
     for (let gx = xStart; gx <= xEnd; gx += gridStep) {
       const sx = toSx(gx);
-      ctx.moveTo(sx, 0);
-      ctx.lineTo(sx, h);
+      ctx.moveTo(sx, h / 2 - half * s);
+      ctx.lineTo(sx, h / 2 + half * s);
     }
     for (let gy = yStart; gy <= yEnd; gy += gridStep) {
       const sy = toSy(gy);
-      ctx.moveTo(0, sy);
-      ctx.lineTo(w, sy);
+      ctx.moveTo(w / 2 - half * s, sy);
+      ctx.lineTo(w / 2 + half * s, sy);
     }
     ctx.stroke();
 

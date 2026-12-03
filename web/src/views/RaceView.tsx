@@ -73,6 +73,7 @@ export function RaceView(props: RaceViewProps) {
 
   const dragState = useRef<{
     active: boolean;
+    mode?: 'pan' | 'rotate';
     lastX: number;
     lastY: number;
     poseStart?: { wx: number; wy: number };
@@ -107,8 +108,13 @@ export function RaceView(props: RaceViewProps) {
     const ego = run.cars.get(run.primaryCarName())?.carAt(absT) ?? null;
     const cx = cam2d.follow && ego ? ego.x : cam2d.x;
     const cy = cam2d.follow && ego ? ego.y : cam2d.y;
-    const wx = cx + (clientX - rect.left - rect.width / 2) / cam2d.scale;
-    const wy = cy - (clientY - rect.top - rect.height / 2) / cam2d.scale;
+    const r = cam2d.rot ?? 0;
+    const sx = clientX - rect.left - rect.width / 2;
+    const sy = clientY - rect.top - rect.height / 2;
+    const lx = sx * Math.cos(r) - sy * Math.sin(r); // undo the view rotation
+    const ly = sx * Math.sin(r) + sy * Math.cos(r);
+    const wx = cx + lx / cam2d.scale;
+    const wy = cy - ly / cam2d.scale;
     return [wx, wy];
   };
 
@@ -184,7 +190,7 @@ export function RaceView(props: RaceViewProps) {
               >
                 Initial Pose
               </button>
-              <button className="btn" onClick={() => setCam2d({ x: 0, y: 0, scale: 36, follow: true })}>
+              <button className="btn" onClick={() => setCam2d({ x: 0, y: 0, scale: 36, follow: true, rot: 0 })}>
                 Reset
               </button>
               <button
@@ -234,7 +240,7 @@ export function RaceView(props: RaceViewProps) {
               </button>
               <button
                 className="btn"
-                onClick={() => setCam3d({ yaw: -0.6, pitch: 0.52, dist: 9.5, chase: true })}
+                onClick={() => setCam3d({ yaw: -0.6, pitch: 0.52, dist: 9.5, chase: true, panR: 0, panF: 0 })}
               >
                 Reset Orbit
               </button>
@@ -286,14 +292,17 @@ export function RaceView(props: RaceViewProps) {
               ref={canvas2dRef}
               onPointerDown={(e) => {
                 e.currentTarget.setPointerCapture(e.pointerId);
-                if (initialPoseMode) {
+                if (e.button === 1) e.preventDefault(); // no auto-scroll on middle click
+                if (initialPoseMode && e.button === 0) {
                   const [wx, wy] = screenToWorld2D(e.clientX, e.clientY);
                   dragState.current = { active: true, lastX: e.clientX, lastY: e.clientY, poseStart: { wx, wy } };
                   setPoseDrag({ x0: wx, y0: wy, x1: wx, y1: wy });
                 } else {
-                  dragState.current = { active: true, lastX: e.clientX, lastY: e.clientY };
+                  // left / middle: pan, right: rotate the view
+                  dragState.current = { active: true, lastX: e.clientX, lastY: e.clientY, mode: e.button === 2 ? 'rotate' : 'pan' };
                 }
               }}
+              onContextMenu={(e) => e.preventDefault()}
               onPointerMove={(e) => {
                 if (!dragState.current.active) return;
                 if (dragState.current.poseStart) {
@@ -305,12 +314,16 @@ export function RaceView(props: RaceViewProps) {
                   const dy = e.clientY - dragState.current.lastY;
                   dragState.current.lastX = e.clientX;
                   dragState.current.lastY = e.clientY;
-                  setCam2d((c) => ({
-                    ...c,
-                    follow: false,
-                    x: c.x - dx / c.scale,
-                    y: c.y + dy / c.scale,
-                  }));
+                  if (dragState.current.mode === 'rotate') {
+                    setCam2d((c) => ({ ...c, rot: (c.rot ?? 0) + dx * 0.006 }));
+                  } else {
+                    setCam2d((c) => {
+                      const r = c.rot ?? 0;
+                      const lx = dx * Math.cos(r) - dy * Math.sin(r);
+                      const ly = dx * Math.sin(r) + dy * Math.cos(r);
+                      return { ...c, follow: false, x: c.x - lx / c.scale, y: c.y + ly / c.scale };
+                    });
+                  }
                 }
               }}
               onPointerUp={(e) => {
@@ -339,14 +352,24 @@ export function RaceView(props: RaceViewProps) {
               ref={canvas3dRef}
               onPointerDown={(e) => {
                 e.currentTarget.setPointerCapture(e.pointerId);
-                dragState.current = { active: true, lastX: e.clientX, lastY: e.clientY };
+                if (e.button === 1) e.preventDefault();
+                // middle: pan, left / right: orbit
+                dragState.current = { active: true, lastX: e.clientX, lastY: e.clientY, mode: e.button === 1 ? 'pan' : 'rotate' };
               }}
+              onContextMenu={(e) => e.preventDefault()}
               onPointerMove={(e) => {
                 if (!dragState.current.active) return;
                 const dx = e.clientX - dragState.current.lastX;
                 const dy = e.clientY - dragState.current.lastY;
                 dragState.current.lastX = e.clientX;
                 dragState.current.lastY = e.clientY;
+                if (dragState.current.mode === 'pan') {
+                  setCam3d((c) => {
+                    const k = c.dist * 0.0018;
+                    return { ...c, panR: (c.panR ?? 0) - dx * k, panF: (c.panF ?? 0) + dy * k };
+                  });
+                  return;
+                }
                 setCam3d((c) => ({
                   ...c,
                   yaw: c.yaw - dx * 0.008,
