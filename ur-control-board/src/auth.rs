@@ -113,22 +113,40 @@ pub fn read_password(path: &Path) -> Option<String> {
     (!p.is_empty()).then_some(p)
 }
 
-/// Sessions shared with the bridge through `<state_dir>/sessions.json`: `{session: expires_unix}`.
-pub fn load_sessions(path: &Path) -> BTreeMap<String, u64> {
-    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+/// Key of `sessions.json` holding the fingerprint of the password the sessions were made with.
+const PW_KEY: &str = "_pw";
+
+/// A short fingerprint of the password (not reversible to it in practice; the file is 0600 next to
+/// the password file anyway). Sessions made with another password are not accepted, so changing the
+/// password logs everyone out at once, on the board and on the bridge.
+pub fn password_fingerprint(pw: &str) -> u64 {
+    let h = hmac_sha256(pw.as_bytes(), b"ur-pit sessions");
+    u64::from_le_bytes(h[..8].try_into().unwrap())
 }
 
-/// True when `token` is a live session in `sessions_file` (used by the bridge).
-pub fn session_valid(sessions_file: &Path, token: &str) -> bool {
+/// Sessions shared with the bridge through `<state_dir>/sessions.json`: `{session: expires_unix,
+/// "_pw": fingerprint}`. Returns the sessions and the fingerprint they were made with.
+pub fn load_sessions(path: &Path) -> (BTreeMap<String, u64>, Option<u64>) {
+    let mut m: BTreeMap<String, u64> = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let fp = m.remove(PW_KEY);
+    (m, fp)
+}
+
+/// True when `token` is a live session in `sessions_file` made with the current password in
+/// `password_file` (used by the bridge).
+pub fn session_valid(sessions_file: &Path, password_file: Option<&Path>, token: &str) -> bool {
+    let Some(pw) = password_file.and_then(read_password) else { return false };
+    let (m, fp) = load_sessions(sessions_file);
     let now = now_s();
-    !token.is_empty() && load_sessions(sessions_file).iter().any(|(s, exp)| *exp > now && same(s, token))
+    !token.is_empty() && fp == Some(password_fingerprint(&pw)) && m.iter().any(|(s, exp)| *exp > now && same(s, token))
 }
 
 pub struct Auth {
     password_file: Option<PathBuf>,
     sessions_file: PathBuf,
     nonces: Mutex<BTreeMap<String, u64>>,
-    sessions: Mutex<BTreeMap<String, u64>>,
+    /// Sessions and the fingerprint of the password they were made with.
+    sessions: Mutex<(BTreeMap<String, u64>, Option<u64>)>,
     /// Failed logins in the last minute (slows guessing: at most 10 per minute).
     failures: Mutex<Vec<u64>>,
 }
@@ -137,8 +155,24 @@ impl Auth {
     pub fn new(password_file: Option<PathBuf>, state_dir: &Path) -> Self {
         let sessions_file = state_dir.join("sessions.json");
         let now = now_s();
-        let sessions = load_sessions(&sessions_file).into_iter().filter(|(_, e)| *e > now).collect();
-        Self { password_file, sessions_file, nonces: Mutex::default(), sessions: Mutex::new(sessions), failures: Mutex::default() }
+        let (sessions, fp) = load_sessions(&sessions_file);
+        let sessions = sessions.into_iter().filter(|(_, e)| *e > now).collect();
+        Self { password_file, sessions_file, nonces: Mutex::default(), sessions: Mutex::new((sessions, fp)), failures: Mutex::default() }
+    }
+
+    /// The sessions, emptied first when the password changed since they were made.
+    fn current(&self) -> (std::sync::MutexGuard<'_, (BTreeMap<String, u64>, Option<u64>)>, Option<u64>) {
+        let fp = self.password().map(|p| password_fingerprint(&p));
+        let mut g = self.sessions.lock().unwrap();
+        if g.1 != fp {
+            if !g.0.is_empty() {
+                eprintln!("[control_board] the password changed: every session is logged out");
+            }
+            g.0.clear();
+            g.1 = fp;
+            self.save(&g);
+        }
+        (g, fp)
     }
 
     /// The password, re-read on every use (so `ur-pit password` takes effect without a restart).
@@ -180,31 +214,39 @@ impl Auth {
         }
         let s = random_hex() + &random_hex();
         let exp = now + SESSION_TTL.as_secs();
-        let mut g = self.sessions.lock().unwrap();
-        g.retain(|_, e| *e > now);
-        g.insert(s.clone(), exp);
+        let (mut g, _) = self.current();
+        g.0.retain(|_, e| *e > now);
+        g.0.insert(s.clone(), exp);
         self.save(&g);
         Ok((s, SESSION_TTL.as_secs()))
     }
 
     pub fn logout(&self, session: &str) {
         let mut g = self.sessions.lock().unwrap();
-        g.remove(session);
+        g.0.remove(session);
         self.save(&g);
     }
 
     /// A live session.
     pub fn check(&self, token: &str) -> bool {
         let now = now_s();
-        !token.is_empty() && self.sessions.lock().unwrap().iter().any(|(s, e)| *e > now && same(s, token))
+        if token.is_empty() {
+            return false;
+        }
+        let (g, fp) = self.current();
+        fp.is_some() && g.0.iter().any(|(s, e)| *e > now && same(s, token))
     }
 
-    fn save(&self, g: &BTreeMap<String, u64>) {
+    fn save(&self, g: &(BTreeMap<String, u64>, Option<u64>)) {
         use std::os::unix::fs::OpenOptionsExt;
         let tmp = self.sessions_file.with_extension("json.tmp");
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&tmp) {
             use std::io::Write;
-            let _ = f.write_all(serde_json::to_string(g).unwrap_or_default().as_bytes());
+            let mut m = g.0.clone();
+            if let Some(fp) = g.1 {
+                m.insert(PW_KEY.into(), fp);
+            }
+            let _ = f.write_all(serde_json::to_string(&m).unwrap_or_default().as_bytes());
             let _ = std::fs::rename(&tmp, &self.sessions_file);
         }
     }
@@ -235,8 +277,21 @@ mod tests {
         let (s, _) = a.login(&n, &hex(&hmac_sha256(b"s3cret", n.as_bytes()))).unwrap();
         assert!(a.check(&s) && !a.check("x"));
         assert!(a.login(&n, &hex(&hmac_sha256(b"s3cret", n.as_bytes()))).is_err(), "a nonce is single use");
-        assert!(session_valid(&d.join("sessions.json"), &s), "the bridge sees the session");
+        let sf = d.join("sessions.json");
+        assert!(session_valid(&sf, Some(&pw), &s), "the bridge sees the session");
         a.logout(&s);
-        assert!(!a.check(&s) && !session_valid(&d.join("sessions.json"), &s));
+        assert!(!a.check(&s) && !session_valid(&sf, Some(&pw), &s));
+        // A new password logs everyone out, on the bridge before the board even looks.
+        let n = a.challenge();
+        let (s2, _) = a.login(&n, &hex(&hmac_sha256(b"s3cret", n.as_bytes()))).unwrap();
+        assert!(a.check(&s2) && session_valid(&sf, Some(&pw), &s2));
+        std::fs::write(&pw, "n3w-password\n").unwrap();
+        assert!(!session_valid(&sf, Some(&pw), &s2), "bridge: old session refused after the change");
+        assert!(!a.check(&s2), "board: old session refused after the change");
+        let n = a.challenge();
+        let (s3, _) = a.login(&n, &hex(&hmac_sha256(b"n3w-password", n.as_bytes()))).unwrap();
+        assert!(a.check(&s3) && session_valid(&sf, Some(&pw), &s3), "the new password works at once, no restart");
+        // A restarted board keeps sessions of the same password.
+        assert!(Auth::new(Some(pw.clone()), &d).check(&s3));
     }
 }

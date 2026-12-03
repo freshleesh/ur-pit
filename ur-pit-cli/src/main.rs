@@ -176,7 +176,7 @@ fn password(args: &Args) -> Result<(), String> {
     }
     let mut w = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&f).map_err(|e| format!("{}: {e}", f.display()))?;
     writeln!(w, "{a}").map_err(|e| e.to_string())?;
-    eprintln!("password saved in {} (only you can read it); the car's board and bridge read it on every login", f.display());
+    eprintln!("password saved in {} (only you can read it). A running board uses it from the next login, no restart; everyone logged in is logged out.", f.display());
     Ok(())
 }
 

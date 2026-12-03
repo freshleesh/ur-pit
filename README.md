@@ -12,7 +12,8 @@ cargo build --release -p ur-pitwall
 ./target/release/ur-pitwall --connect <car-ip>:7400 --token <token>
 ```
 
-Design, protocol and usage: [`docs/PITWALL.md`](docs/PITWALL.md). Fonts and brand images are in `assets/`.
+Design, protocol and usage: [`docs/PITWALL.md`](docs/PITWALL.md). Car password and logins: [`docs/ACCESS.md`](docs/ACCESS.md)
+([한국어](docs/ACCESS.ko.md)). Fonts and brand images are in `assets/`.
 
 Used by `unicorn-racing/racestack` as a git submodule at `pitwall/`: the car-side bridge and the
 bench tools depend on `ur-telemetry` by path.

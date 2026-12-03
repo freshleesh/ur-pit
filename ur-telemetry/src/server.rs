@@ -148,6 +148,8 @@ struct Client {
     id: u64,
     name: String,
     authenticated: bool,
+    /// The hello's token, checked again by `Server::recheck_auth` (logout, password change).
+    token: String,
     out: Mutex<Out>,
     cv: Condvar,
     sent: AtomicU64,
@@ -404,6 +406,27 @@ impl Server {
         *self.hub.auth.lock().unwrap() = Some(f);
     }
 
+    /// Closes the connections of authenticated viewers whose token is no longer accepted (a session
+    /// logged out or made with a changed password). They reconnect and are asked to log in again.
+    /// Returns how many were closed.
+    pub fn recheck_auth(&self) -> usize {
+        let h = &self.hub;
+        let auth = h.auth.lock().unwrap().clone();
+        let mut n = 0;
+        for c in h.clients.lock().unwrap().iter() {
+            if !c.authenticated || c.out.lock().unwrap().closed {
+                continue;
+            }
+            let ok = (!h.cfg.token.is_empty() && c.token == h.cfg.token) || auth.as_ref().is_some_and(|f| (f.0)(&c.token));
+            if !ok {
+                eprintln!("[pitwall] {}: login no longer valid, disconnecting", c.name);
+                c.close();
+                n += 1;
+            }
+        }
+        n
+    }
+
     pub fn stats(&self) -> ServerStats {
         let h = &self.hub;
         let cl = h.clients.lock().unwrap();
@@ -591,6 +614,7 @@ fn handle_client(h: Arc<Hub>, s: TcpStream) {
         id,
         name: name.clone(),
         authenticated,
+        token: hello.token.clone(),
         out: Mutex::new(Out {
             latest: BTreeMap::new(),
             queue: VecDeque::new(),
@@ -1117,5 +1141,22 @@ mod tests {
         assert!(
             matches!(next(&mut s), Msg::Hello(h) if !h.accepted && h.reason.contains("version"))
         );
+    }
+    #[test]
+    fn recheck_auth_disconnects_revoked_sessions() {
+        let cfg = ServerConfig { bind: "127.0.0.1:0".into(), telemetry_needs_token: true, ..Default::default() };
+        let (srv, _c) = Server::start(cfg).unwrap();
+        let valid = Arc::new(Mutex::new(vec!["s1".to_string(), "s2".to_string()]));
+        let v = valid.clone();
+        srv.set_auth(TokenCheck(Arc::new(move |t: &str| v.lock().unwrap().iter().any(|x| x == t))));
+        let mut a = connect(srv.local_addr, "s1");
+        assert!(matches!(next(&mut a), Msg::Hello(h) if h.accepted));
+        let mut b = connect(srv.local_addr, "s2");
+        assert!(matches!(next(&mut b), Msg::Hello(h) if h.accepted));
+        wait_clients(&srv, 2);
+        assert_eq!(srv.recheck_auth(), 0, "nothing revoked");
+        valid.lock().unwrap().retain(|x| x != "s1"); // s1 logged out
+        assert_eq!(srv.recheck_auth(), 1);
+        wait_clients(&srv, 1);
     }
 }

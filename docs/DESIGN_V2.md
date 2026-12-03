@@ -429,7 +429,11 @@ Agreed between Track A and Track B while implementing; the code follows these.
     `<state_dir>/sessions.json` (0600). The password never crosses the network; a session does, in clear, as the
     token did (no HTTPS on the car's LAN, see below). The web asks for the password when `password_login` is true and
     stores only the session (localStorage when "remember", else sessionStorage); a 403 or a refused `Hello` asks again.
-    `ur-pit login --board HOST` prints a session for scripts. HTTPS is left out for now: there is no public CA
+    `ur-pit login --board HOST` prints a session for scripts. Changing the password takes effect at the next login
+    without a restart and ends every session: `sessions.json` carries a fingerprint of the password the sessions were
+    made with (`_pw`), board and bridge refuse sessions of another one, and the bridge re-checks its viewers every
+    second (`Server::recheck_auth`) and disconnects them (measured on unicorn3: browser asked again after 2.4 s).
+    User guide: `docs/ACCESS.md`. HTTPS is left out for now: there is no public CA
     offline, so it would need a team CA installed on every laptop (or a certificate warning per device and port).
 
 Verified end to end: `ros/test/fake_car.py` (standard topics), racestack's built-in simulator under `ur_pit_board`

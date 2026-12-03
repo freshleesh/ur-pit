@@ -28,7 +28,8 @@ ros/target/release/ur_pit_board --ros-args -p config:=ur-pit.yaml -p autostart:=
 ```
 
 Open `http://<car>.local:7600/` and log in with the car's password (the browser answers a one-time challenge, so the
-password itself never crosses the WiFi; see DESIGN_V2 §9.11). Scripts: `ur-pit login --board <car>` prints a session.
+password itself never crosses the WiFi). Setting, changing and resetting the password, logging in and out:
+[`docs/ACCESS.md`](../docs/ACCESS.md) ([한국어](../docs/ACCESS.ko.md)). Scripts: `ur-pit login --board <car>` prints a session.
 Declare `ur_pit_bridge` as a module of the manifest (`launch: [.../ur_pit_bridge, --ros-args, -p,
 "config:=${config}", -p, "state_dir:=..."]`, the same `state_dir` as the board, `autostart: true`) so the board runs
 it; it inherits `UR_PIT_PASSWORD_FILE` and accepts the board's sessions. Without a password, `-p token:=SECRET` (and
