@@ -17,7 +17,7 @@ export interface WatchEvent {
   msg: Record<string, unknown>;
 }
 
-type Sub = 'topics' | 'plot' | 'logs' | 'params' | 'nodes' | 'camera';
+type Sub = 'topics' | 'plot' | 'logs' | 'params' | 'nodes' | 'camera' | 'bags';
 
 /** The car's ROS graph in the browser (rqt-style tools); everything subscribes only while it is open. */
 export function RosView(props: { token: string }) {
@@ -38,6 +38,7 @@ export function RosView(props: { token: string }) {
             ['params', 'Params'],
             ['nodes', 'Nodes & services'],
             ['camera', 'Camera'],
+            ['bags', 'Bags'],
           ] as [Sub, string][]
         ).map(([id, label]) => (
           <button key={id} className={`btn ${sub === id ? 'active' : ''}`} onClick={() => setSub(id)}>
@@ -52,6 +53,7 @@ export function RosView(props: { token: string }) {
         {sub === 'params' && <ParamsPanel token={props.token} />}
         {sub === 'nodes' && <NodesPanel token={props.token} />}
         {sub === 'camera' && <CameraPanel token={props.token} />}
+        {sub === 'bags' && <BagsPanel token={props.token} />}
       </div>
     </div>
   );
@@ -881,6 +883,92 @@ function CameraPanel(props: { token: string }) {
         ) : (
           <div style={{ opacity: 0.7 }}>Pick an image topic.</div>
         )}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- ROS bags
+
+interface BagInfo {
+  name: string;
+  bytes: number;
+  seconds: number | null;
+  messages: number | null;
+  topics: number | null;
+  recording: boolean;
+}
+
+const HEAVY = ['sensor_msgs/msg/PointCloud2', 'sensor_msgs/msg/Image', 'sensor_msgs/msg/CompressedImage'];
+
+function BagsPanel(props: { token: string }) {
+  const { token } = props;
+  const { topics } = useGraph(token);
+  const [sel, setSel] = useState<Set<string> | null>(null);
+  const [name, setName] = useState('');
+  const [list, setList] = useState<{ dir: string; recording: string | null; bags: BagInfo[] } | null>(null);
+  const [msg, setMsg] = useState('');
+  const chosen = sel ?? new Set(topics.filter((t) => !HEAVY.includes(t.types[0]) && t.name !== '/rosout' && t.name !== '/parameter_events').map((t) => t.name));
+  const load = useCallback(async () => {
+    const r = await fetch(`/api/bags?token=${encodeURIComponent(token)}`);
+    if (r.ok) setList(await r.json());
+  }, [token]);
+  useEffect(() => {
+    void load();
+    const id = setInterval(() => void load(), 2000);
+    return () => clearInterval(id);
+  }, [load]);
+  const post = async (path: string, body: unknown) => {
+    const r = await fetch(path, { method: 'POST', body: JSON.stringify({ token, ...(body as object) }) });
+    const j = await r.json();
+    setMsg(j.ok ? 'ok' : j.error);
+    void load();
+  };
+  const mb = (b: number) => (b / 1e6).toFixed(1);
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.2fr', gap: 12, height: '100%' }}>
+      <div className="panel" style={{ padding: 10, overflow: 'auto' }}>
+        <b>Record</b> <span style={{ fontSize: 12, opacity: 0.7 }}>ros2 bag record (mcap) on the car</span>
+        <div style={{ display: 'flex', gap: 6, margin: '8px 0' }}>
+          <input className="input" placeholder="name (optional)" value={name} onChange={(e) => setName(e.target.value)} style={{ flex: 1 }} />
+          {list?.recording ? (
+            <button className="btn" onClick={() => void post('/api/bags/stop', {})}>■ Stop {list.recording}</button>
+          ) : (
+            <button className="btn" onClick={() => void post('/api/bags/start', { name: name || undefined, topics: [...chosen] })}>● Record {chosen.size} topics</button>
+          )}
+        </div>
+        <div style={{ fontSize: 12, opacity: 0.8 }}>{msg}</div>
+        <div style={{ fontSize: 11, opacity: 0.6 }}>Point clouds and images are left out unless checked (disk and CPU on the car).</div>
+        {topics.map((t) => (
+          <label key={t.name} className="mono" style={{ display: 'flex', gap: 6, fontSize: 12, padding: '1px 0' }}>
+            <input type="checkbox" checked={chosen.has(t.name)} onChange={(e) => { const x = new Set(chosen); if (e.target.checked) x.add(t.name); else x.delete(t.name); setSel(x); }} />
+            {t.name} <span style={{ opacity: 0.5 }}>{t.types[0]?.split('/').pop()}</span>
+          </label>
+        ))}
+      </div>
+      <div className="panel" style={{ padding: 10, overflow: 'auto' }}>
+        <b>Bags</b> <span style={{ fontSize: 11, opacity: 0.6 }}>{list?.dir}</span>
+        <table className="mono" style={{ width: '100%', fontSize: 12, marginTop: 8 }}>
+          <tbody>
+            {list?.bags.map((b) => (
+              <tr key={b.name}>
+                <td>{b.recording ? '● ' : ''}{b.name}</td>
+                <td>{mb(b.bytes)} MB</td>
+                <td>{b.seconds !== null ? `${b.seconds.toFixed(1)} s` : b.recording ? 'recording' : '—'}</td>
+                <td>{b.messages ?? '—'} msgs</td>
+                <td>
+                  {!b.recording && (
+                    <>
+                      <a className="btn" style={{ padding: '0 6px' }} href={`/api/bags/${encodeURIComponent(b.name)}/download?token=${encodeURIComponent(token)}`}>Download</a>{' '}
+                      <button className="btn" style={{ padding: '0 6px' }} onClick={() => { if (window.confirm(`Delete ${b.name}?`)) void post(`/api/bags/${encodeURIComponent(b.name)}/delete`, {}); }}>Delete</button>
+                    </>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!list?.bags.length && <div style={{ fontSize: 12, opacity: 0.6 }}>no bags yet</div>}
       </div>
     </div>
   );

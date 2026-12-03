@@ -11,6 +11,7 @@
 //! (`--demo`) for trying the page without ROS.
 
 pub mod auth;
+pub mod bags;
 pub mod terminal;
 pub mod beacon;
 pub mod board;

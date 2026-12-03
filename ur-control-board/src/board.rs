@@ -107,6 +107,7 @@ pub struct Board {
     probes: Mutex<BTreeMap<String, Instant>>,
     param_sink: Mutex<Option<Arc<dyn ParamSink>>>,
     ros_window: Mutex<Option<Arc<dyn RosWindow>>>,
+    pub bags: crate::bags::Bags,
     /// First value read per tunable parameter (shown as the default, used by "reset").
     param_defaults: Mutex<BTreeMap<String, Value>>,
 }
@@ -215,6 +216,7 @@ impl Board {
             probes: Mutex::new(BTreeMap::new()),
             param_sink: Mutex::new(None),
             ros_window: Mutex::new(None),
+            bags: Default::default(),
             param_defaults: Mutex::new(BTreeMap::new()),
         }
     }
@@ -1131,6 +1133,14 @@ impl Board {
         let all_moving_ok = !names.is_empty()
             && names.iter().all(|n| m.tunable_params.iter().any(|p| p.allow_while_moving && norm(&p.node) == norm(node) && &p.param == n));
         if all_moving_ok { Ok(()) } else { self.stopped(&format!("changing parameters of {node}")) }
+    }
+
+    pub fn bags_dir(&self) -> std::path::PathBuf {
+        crate::bags::bags_dir(self.recordings_dir(), self.sup.dir())
+    }
+
+    pub fn maps_path(&self) -> Option<std::path::PathBuf> {
+        self.manifest().maps_dir.clone().map(std::path::PathBuf::from)
     }
 
     pub fn presets_dir(&self) -> std::path::PathBuf {

@@ -614,6 +614,72 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
                 Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
             }
         }
+        // ---- ROS bags on the car ----
+        ("GET", ["api", "bags"]) => {
+            if !b.view_ok(&q("token").unwrap_or_default()) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "log in first"}));
+            }
+            json_resp(&mut s, 200, &b.bags.list(&b.bags_dir()))
+        }
+        ("POST", ["api", "bags", "start"]) => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            if !token_ok(&body) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
+            }
+            let topics: Vec<String> = body["topics"].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect()).unwrap_or_default();
+            let name = body["name"].as_str().map(String::from).unwrap_or_else(|| format!("bag_{}", SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)));
+            match b.bags.start(&b.bags_dir(), &name, &topics) {
+                Ok(path) => {
+                    b.event("info", format!("ROS bag {name}: recording {} topics", topics.len()));
+                    json_resp(&mut s, 200, &json!({"ok": true, "name": name, "path": path}))
+                }
+                Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", ["api", "bags", "stop"]) => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            if !token_ok(&body) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
+            }
+            match b.bags.stop() {
+                Ok(v) => {
+                    b.event("info", format!("ROS bag {} stopped", v["name"].as_str().unwrap_or("")));
+                    json_resp(&mut s, 200, &json!({"ok": true, "stopped": v}))
+                }
+                Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("POST", ["api", "bags", name, "delete"]) => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            if !token_ok(&body) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "wrong token"}));
+            }
+            match b.bags.delete(&b.bags_dir(), name) {
+                Ok(()) => {
+                    b.event("info", format!("ROS bag {name} deleted"));
+                    json_resp(&mut s, 200, &json!({"ok": true}))
+                }
+                Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
+            }
+        }
+        ("GET", [kind @ ("bags" | "maps"), name, "download"]) | ("GET", ["api", kind @ ("bags" | "maps"), name, "download"]) => {
+            if !b.view_ok(&q("token").unwrap_or_default()) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "log in first"}));
+            }
+            let parent = if *kind == "bags" { Some(b.bags_dir()) } else { b.maps_path() };
+            let Some(parent) = parent else { return json_resp(&mut s, 404, &json!({"ok": false, "error": "no maps_dir on this car"})) };
+            match crate::bags::tar_of(&parent, name) {
+                Ok(mut child) => {
+                    write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/x-tar\r\nContent-Disposition: attachment; filename=\"{name}.tar\"\r\nConnection: close\r\n\r\n")?;
+                    if let Some(mut out) = child.stdout.take() {
+                        let _ = std::io::copy(&mut out, &mut s);
+                    }
+                    let _ = child.wait();
+                    Ok(())
+                }
+                Err(e) => json_resp(&mut s, 404, &json!({"ok": false, "error": e})),
+            }
+        }
         ("GET", ["api", "term"]) => {
             let loopback = s.peer_addr().map(|a| a.ip().is_loopback()).unwrap_or(false);
             if let Err(e) = crate::terminal::transport_ok(loopback, req.header("x-ur-https") == Some("1")) {

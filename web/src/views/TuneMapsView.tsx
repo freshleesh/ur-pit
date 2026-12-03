@@ -139,6 +139,11 @@ export function TuneMapsView({
           <div className="panel-head">
             <span>Map, Raceline & Overtake Sectors</span>
             {maps && <span className="tag mono">{maps.maps_dir}</span>}
+            {activeMapObj && (
+              <a className="btn" href={`/api/maps/${encodeURIComponent(activeMapObj.name)}/download?token=${encodeURIComponent(token)}`} title="the map folder as a .tar (map, racelines, sectors)">
+                Download {activeMapObj.name}
+              </a>
+            )}
           </div>
           {maps ? (
             <div style={{ display: 'grid', gap: 8 }}>
