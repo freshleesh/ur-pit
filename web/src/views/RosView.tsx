@@ -47,7 +47,8 @@ export function RosView(props: { token: string }) {
       <div style={{ flex: 1, minHeight: 0 }}>
         {sub === 'topics' && <TopicsPanel token={props.token} onPlot={addSeries} />}
         {sub === 'plot' && <PlotPanel token={props.token} series={series} setSeries={setSeries} />}
-        {sub !== 'topics' && sub !== 'plot' && <div className="panel" style={{ padding: 16 }}>Coming next.</div>}
+        {sub === 'logs' && <LogsPanel token={props.token} />}
+        {sub !== 'topics' && sub !== 'plot' && sub !== 'logs' && <div className="panel" style={{ padding: 16 }}>Coming next.</div>}
       </div>
     </div>
   );
@@ -383,6 +384,155 @@ function PlotPanel(props: { token: string; series: PlotSeries[]; setSeries: (f: 
             </span>
           );
         })}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- logs and diagnostics
+
+/** Every message of a topic (hz 0), handed to `onEvent` as it arrives (no React batching losses). */
+export function useWatchEach(token: string, topic: string | null, onEvent: (ev: WatchEvent) => void, paused = false) {
+  const cb = useRef(onEvent);
+  cb.current = onEvent;
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    setErr(null);
+    if (!topic || paused) return;
+    // A topic that does not exist yet (a driver not started) is retried every 3 s.
+    let es: EventSource | null = null;
+    let timer = 0;
+    let alive = true;
+    const open = () => {
+      es = new EventSource(`/api/ros/watch?topic=${encodeURIComponent(topic)}&hz=0&arrays=64&token=${encodeURIComponent(token)}`);
+      es.onopen = () => setErr(null);
+      es.onmessage = (m) => {
+        try {
+          cb.current(JSON.parse(m.data));
+        } catch {
+          /* ignore */
+        }
+      };
+      es.onerror = () => {
+        setErr(`${topic}: not available (no publisher yet, or not logged in); retrying`);
+        es?.close();
+        if (alive) timer = window.setTimeout(open, 3000);
+      };
+    };
+    open();
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+      es?.close();
+    };
+  }, [token, topic, paused]);
+  return err;
+}
+
+interface LogEntry {
+  t: number;
+  level: number;
+  name: string;
+  msg: string;
+  where: string;
+}
+
+const LEVELS: [number, string, string][] = [
+  [10, 'DEBUG', '#8a93b0'],
+  [20, 'INFO', '#c8d3f5'],
+  [30, 'WARN', '#ffb15c'],
+  [40, 'ERROR', '#ff5c6c'],
+  [50, 'FATAL', '#ff2d55'],
+];
+const levelOf = (l: number) => LEVELS.find(([v]) => v >= l) ?? LEVELS[LEVELS.length - 1];
+
+interface DiagStatus {
+  level: number;
+  name: string;
+  message: string;
+  hardware_id: string;
+  values: { key: string; value: string }[];
+  t: number;
+}
+
+function LogsPanel(props: { token: string }) {
+  const logs = useRef<LogEntry[]>([]);
+  const diags = useRef(new Map<string, DiagStatus>());
+  const [, setTick] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const [minLevel, setMinLevel] = useState(20);
+  const [node, setNode] = useState('');
+  const [text, setText] = useState('');
+  const [open, setOpen] = useState<string | null>(null);
+  const logErr = useWatchEach(props.token, '/rosout', (ev) => {
+    const m = ev.msg as { stamp?: { sec: number; nanosec: number }; level: number; name: string; msg: string; file: string; function: string; line: number };
+    const t = m.stamp ? m.stamp.sec + m.stamp.nanosec * 1e-9 : ev.t;
+    logs.current.push({ t, level: m.level, name: m.name, msg: m.msg, where: `${m.file}:${m.line} ${m.function}` });
+    if (logs.current.length > 3000) logs.current.splice(0, logs.current.length - 3000);
+  }, paused);
+  const diagErr = useWatchEach(props.token, '/diagnostics', (ev) => {
+    const m = ev.msg as { status?: Omit<DiagStatus, 't'>[] };
+    for (const st of m.status ?? []) diags.current.set(st.name, { ...st, t: ev.t });
+  });
+  useEffect(() => {
+    const id = setInterval(() => setTick((x) => x + 1), 400);
+    return () => clearInterval(id);
+  }, []);
+  const names = [...new Set(logs.current.map((l) => l.name))].sort();
+  const shown = logs.current.filter((l) => l.level >= minLevel && (!node || l.name === node) && (!text || l.msg.toLowerCase().includes(text.toLowerCase()))).slice(-500);
+  const now = Date.now() / 1000;
+  const diagList = [...diags.current.values()].sort((a, b) => b.level - a.level || a.name.localeCompare(b.name));
+  const diagColor = (l: number) => ['#8ef0a0', '#ffb15c', '#ff5c6c', '#8a93b0'][l] ?? '#c8d3f5';
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: '1.6fr 1fr', gap: 12, height: '100%' }}>
+      <div className="panel" style={{ padding: 10, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
+          <b>Logs</b> <span style={{ opacity: 0.6, fontSize: 12 }}>/rosout</span>
+          <select className="input" style={{ padding: '2px 4px' }} value={minLevel} onChange={(e) => setMinLevel(Number(e.target.value))}>
+            {LEVELS.map(([v, n]) => <option key={v} value={v}>{n}+</option>)}
+          </select>
+          <select className="input" style={{ padding: '2px 4px', maxWidth: 220 }} value={node} onChange={(e) => setNode(e.target.value)}>
+            <option value="">all nodes</option>
+            {names.map((n) => <option key={n} value={n}>{n}</option>)}
+          </select>
+          <input className="input" placeholder="search" value={text} onChange={(e) => setText(e.target.value)} style={{ width: 160 }} />
+          <button className="btn" onClick={() => setPaused((p) => !p)}>{paused ? 'Resume' : 'Pause'}</button>
+          <button className="btn" onClick={() => { logs.current = []; }}>Clear</button>
+          <span style={{ fontSize: 11, opacity: 0.6 }}>{shown.length} shown · {logs.current.length} kept</span>
+        </div>
+        {logErr && <div style={{ color: 'var(--bad, #ff5c6c)', fontSize: 12 }}>{logErr}</div>}
+        <div className="mono" style={{ flex: 1, overflow: 'auto', fontSize: 12, lineHeight: 1.45, background: 'rgba(0,0,0,0.25)', borderRadius: 6, padding: 6 }}>
+          {shown.map((l, i) => {
+            const [, ln, col] = levelOf(l.level);
+            return (
+              <div key={i} title={l.where} style={{ color: col }}>
+                <span style={{ opacity: 0.6 }}>{new Date(l.t * 1000).toLocaleTimeString()} </span>
+                <b>{ln.padEnd(5)}</b> <span style={{ opacity: 0.8 }}>[{l.name}]</span> {l.msg}
+              </div>
+            );
+          })}
+          {!shown.length && <div style={{ opacity: 0.6 }}>no log lines yet</div>}
+        </div>
+      </div>
+      <div className="panel" style={{ padding: 10, overflow: 'auto' }}>
+        <b>Diagnostics</b> <span style={{ opacity: 0.6, fontSize: 12 }}>/diagnostics</span>
+        {diagErr && !diagList.length && <div style={{ opacity: 0.7, fontSize: 12, marginTop: 6 }}>No /diagnostics on this car (drivers that publish it show up here).</div>}
+        {diagList.map((d) => (
+          <div key={d.name} style={{ marginTop: 8, borderLeft: `3px solid ${diagColor(d.level)}`, paddingLeft: 8, cursor: 'pointer' }} onClick={() => setOpen(open === d.name ? null : d.name)}>
+            <div className="mono" style={{ fontSize: 12 }}>
+              <b style={{ color: diagColor(d.level) }}>{['OK', 'WARN', 'ERROR', 'STALE'][d.level] ?? d.level}</b> {d.name}
+              <span style={{ opacity: 0.6 }}> · {(now - d.t).toFixed(0)} s ago</span>
+            </div>
+            <div style={{ fontSize: 12, opacity: 0.85 }}>{d.message}</div>
+            {open === d.name && (
+              <table className="mono" style={{ fontSize: 11, marginTop: 4 }}>
+                <tbody>
+                  {d.values.map((v) => <tr key={v.key}><td style={{ opacity: 0.7, paddingRight: 8 }}>{v.key}</td><td>{v.value}</td></tr>)}
+                </tbody>
+              </table>
+            )}
+          </div>
+        ))}
       </div>
     </div>
   );

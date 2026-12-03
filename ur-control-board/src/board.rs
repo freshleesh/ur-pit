@@ -118,7 +118,8 @@ pub struct Board {
 pub trait RosWindow: Send + Sync {
     /// Topics with their types and publishers (node, reliability, durability).
     fn graph(&self) -> Result<Value, String>;
-    /// Live messages of `topic` as JSON, at most `max_hz` per second (`{"t", "hz", "bps", "size", "msg"}`).
+    /// Live messages of `topic` as JSON, at most `max_hz` per second, or every message when 0
+    /// (`{"t", "hz", "bps", "size", "msg"}`).
     /// Arrays longer than `array_limit` are shortened (`{"_len", "_head"}`); 0 = never.
     fn watch(&self, topic: &str, max_hz: f64, array_limit: usize) -> Result<std::sync::mpsc::Receiver<Value>, String>;
     /// Calls a service with a JSON request; waits up to `timeout`.

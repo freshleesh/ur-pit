@@ -331,7 +331,9 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
                 return json_resp(&mut s, 403, &json!({"ok": false, "error": "log in first"}));
             }
             let topic = q("topic").unwrap_or_default();
-            let hz = q("hz").and_then(|v| v.parse::<f64>().ok()).unwrap_or(5.0).clamp(0.1, 50.0);
+            // 0 = every message (logs, diagnostics); otherwise at most hz per second
+            let hz = q("hz").and_then(|v| v.parse::<f64>().ok()).unwrap_or(5.0);
+            let hz = if hz <= 0.0 { 0.0 } else { hz.clamp(0.1, 50.0) };
             let limit: usize = q("arrays").and_then(|v| v.parse().ok()).unwrap_or(64);
             if WATCHES.fetch_add(1, Ordering::SeqCst) >= MAX_WATCHES {
                 WATCHES.fetch_sub(1, Ordering::SeqCst);

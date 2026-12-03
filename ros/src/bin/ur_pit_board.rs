@@ -114,7 +114,8 @@ impl ur_control_board::board::RosWindow for RosWin {
         rx.recv_timeout(Duration::from_secs(3)).map_err(|_| "no answer from the ROS thread".to_string())?
     }
     fn watch(&self, topic: &str, max_hz: f64, array_limit: usize) -> Result<mpsc::Receiver<Value>, String> {
-        let (out, rx) = mpsc::sync_channel(8);
+        // Every message (hz 0, logs) needs room for bursts; a rate-limited view needs little.
+        let (out, rx) = mpsc::sync_channel(if max_hz <= 0.0 { 512 } else { 8 });
         let (tx, r) = mpsc::channel();
         self.send(WinReq::Watch { topic: topic.into(), hz: max_hz, limit: array_limit, out, reply: tx })?;
         r.recv_timeout(Duration::from_secs(3)).map_err(|_| "no answer from the ROS thread".to_string())??;
@@ -331,7 +332,9 @@ fn run() -> R<()> {
                         .unwrap_or_default()
                         .iter()
                         .any(|p| matches!(p.qos_profile.durability, r2r::qos::DurabilityPolicy::TransientLocal));
-                    let qos = if latched { QosProfile::default().reliable().transient_local().keep_last(1) } else { QosProfile::default().best_effort().keep_last(5) };
+                    // Latched topics: the last ones kept (logs: the recent history), others best effort.
+                    let depth = if hz <= 0.0 { 200 } else { 1 };
+                    let qos = if latched { QosProfile::default().reliable().transient_local().keep_last(depth) } else { QosProfile::default().best_effort().keep_last(if hz <= 0.0 { 100 } else { 5 }) };
                     let mut msg = match r2r::WrappedNativeMsgUntyped::new_from(&ty) {
                         Ok(m) => m,
                         Err(e) => {
@@ -345,7 +348,7 @@ fn run() -> R<()> {
                             if let Some(b) = &board {
                                 b.event("info", format!("watching {topic}"));
                             }
-                            let min_dt = 1.0 / hz.max(0.1);
+                            let min_dt = if hz <= 0.0 { 0.0 } else { 1.0 / hz.max(0.1) };
                             let _ = sp.spawn_local(async move {
                                 let (mut n, mut bytes, mut win) = (0u64, 0u64, Instant::now());
                                 let (mut rate, mut bps, mut gap_max) = (0.0f64, 0.0f64, 0.0f64);

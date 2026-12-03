@@ -19,7 +19,7 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/urpit/ros
   -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}" -v "$PWD:/urpit" -w /urpit/ros "$IMG" bash -c '
   source /opt/ros/jazzy/setup.bash
   [ -n "$UR_PIT_SOURCE" ] && source "$UR_PIT_SOURCE"
-  # Generate bindings only for the standard packages the nodes use (much faster than all).
-  export IDL_PACKAGE_FILTER="std_msgs;builtin_interfaces;sensor_msgs;nav_msgs;geometry_msgs;ackermann_msgs;visualization_msgs;tf2_msgs;rcl_interfaces;std_srvs;unique_identifier_msgs;action_msgs${UR_PIT_EXTRA_MSGS:+;$UR_PIT_EXTRA_MSGS}"
+  # Bindings for the standard message packages (the nodes and the inspector: diagnostics, trajectories, ...).
+  export IDL_PACKAGE_FILTER="std_msgs;builtin_interfaces;sensor_msgs;nav_msgs;geometry_msgs;ackermann_msgs;visualization_msgs;tf2_msgs;rcl_interfaces;std_srvs;unique_identifier_msgs;action_msgs;diagnostic_msgs;trajectory_msgs;shape_msgs;stereo_msgs;statistics_msgs;lifecycle_msgs;rosgraph_msgs;actionlib_msgs;composition_interfaces;rosbag2_interfaces;service_msgs;type_description_interfaces${UR_PIT_EXTRA_MSGS:+;$UR_PIT_EXTRA_MSGS}"
   cargo build --release --bins'
 ls -la "ros/$TGT/release/ur_pit_bridge" "ros/$TGT/release/ur_pit_board"
