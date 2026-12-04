@@ -98,6 +98,46 @@ pub fn rpy(x: f64, y: f64, z: f64, w: f64) -> [f32; 3] {
     [roll as f32, pitch as f32, yaw(x, y, z, w) as f32]
 }
 
+/// Ego poses `(stamp, x, y, yaw)` of the last second, to place a scan with the pose of its own time.
+#[derive(Default)]
+pub struct PoseHistory(std::collections::VecDeque<(f64, f32, f32, f32)>);
+
+impl PoseHistory {
+    pub fn push(&mut self, stamp: f64, x: f32, y: f32, yaw: f32) {
+        if self.0.back().is_some_and(|b| stamp < b.0) {
+            self.0.clear(); // clock went back (bag loop, sim reset)
+        }
+        self.0.push_back((stamp, x, y, yaw));
+        while self.0.front().is_some_and(|f| stamp - f.0 > 1.0) {
+            self.0.pop_front();
+        }
+    }
+
+    /// Pose at `stamp`, interpolated; `None` outside the kept second.
+    pub fn at(&self, stamp: f64) -> Option<(f32, f32, f32)> {
+        let i = self.0.iter().position(|p| p.0 >= stamp)?;
+        let b = self.0[i];
+        if i == 0 {
+            return (b.0 - stamp < 0.03).then_some((b.1, b.2, b.3));
+        }
+        let a = self.0[i - 1];
+        let f = if b.0 > a.0 { ((stamp - a.0) / (b.0 - a.0)) as f32 } else { 0.0 };
+        let dyaw = (b.3 - a.3 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        Some((a.1 + f * (b.1 - a.1), a.2 + f * (b.2 - a.2), a.3 + f * dyaw))
+    }
+}
+
+/// The scan mount as seen from the pose `shown` (what the viewer draws the car at) when the scan was taken at
+/// pose `at`: `shown^-1 * at * mount`. Without it a scan is drawn with a newer pose than its own and slides
+/// along the walls in fast turns (2026-12-04, nuc14: 7-10 cm and 1-2 deg at 2-5 m/s, 43 ms scan age).
+pub fn mount_at(shown: (f32, f32, f32), at: (f32, f32, f32), mount: (f32, f32, f32)) -> (f32, f32, f32) {
+    let (c, s) = (shown.2.cos(), shown.2.sin());
+    let (dx, dy) = (at.0 - shown.0, at.1 - shown.1);
+    let (rx, ry, rt) = (c * dx + s * dy, -s * dx + c * dy, at.2 - shown.2);
+    let (c2, s2) = (rt.cos(), rt.sin());
+    (rx + c2 * mount.0 - s2 * mount.1, ry + s2 * mount.0 + c2 * mount.1, rt + mount.2)
+}
+
 /// A scan moved into the base frame by its mount `(x, y, yaw)` and binned into `beams` sectors
 /// over 360° (nearest return per sector), in mm (0 = none). Returns `(angle_min, angle_inc, ranges)`.
 pub fn scan_to_base(ranges: &[f32], angle_min: f32, angle_inc: f32, range_min: f32, range_max: f32, mount: (f32, f32, f32), beams: usize) -> (f32, f32, Vec<u16>) {
@@ -329,6 +369,22 @@ mod tests {
         let k = r.iter().position(|&v| v > 0).unwrap();
         assert_eq!(r[k], 1300);
         assert!((amin + k as f32 * inc).abs() < inc);
+    }
+
+    #[test]
+    fn scan_placed_with_its_own_pose() {
+        let mut h = PoseHistory::default();
+        h.push(10.0, 0.0, 0.0, 0.0);
+        h.push(10.1, 1.0, 0.0, 0.2);
+        let at = h.at(10.05).unwrap();
+        assert!((at.0 - 0.5).abs() < 1e-6 && (at.2 - 0.1).abs() < 1e-6);
+        assert!(h.at(9.0).is_none() && h.at(10.2).is_none());
+        // scan taken 1 m behind the shown pose, same heading: its mount moves 1 m back
+        let m = mount_at((1.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.27, 0.0, 0.0));
+        assert!((m.0 + 0.73).abs() < 1e-6 && m.1.abs() < 1e-6 && m.2.abs() < 1e-6);
+        // shown pose turned +90 deg at the same place: a point ahead at scan time is on the right now
+        let m = mount_at((0.0, 0.0, std::f32::consts::FRAC_PI_2), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0));
+        assert!(m.0.abs() < 1e-6 && (m.1 + 1.0).abs() < 1e-6);
     }
 
     #[test]

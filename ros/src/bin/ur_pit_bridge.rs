@@ -70,6 +70,9 @@ struct St {
     gate: RateGate,
     car: String,
     ego: Option<CarState>,
+    /// Ego poses by stamp, and the last ego pose sent to the viewers (scans are drawn against it).
+    ego_hist: ur_pit_ros::PoseHistory,
+    ego_sent: Option<(f32, f32, f32)>,
     accel: Accel,
     cmd: (f32, f32),
     applied_steer: f32,
@@ -177,6 +180,8 @@ fn run() -> R<()> {
         gate: RateGate::default(),
         car: car.clone(),
         ego: None,
+        ego_hist: Default::default(),
+        ego_sent: None,
         accel: Accel::default(),
         cmd: (0.0, 0.0),
         applied_steer: 0.0,
@@ -350,7 +355,12 @@ fn run() -> R<()> {
                         if !s.gate.allow("scan", hz) {
                             return;
                         }
-                        let mount = s.mounts.get(m.header.frame_id.trim_start_matches('/')).copied().unwrap_or((0.0, 0.0, 0.0));
+                        let mut mount = s.mounts.get(m.header.frame_id.trim_start_matches('/')).copied().unwrap_or((0.0, 0.0, 0.0));
+                        // the scan as seen from the last pose the viewers got, not from a newer one (mid-scan time)
+                        let t_scan = stamp_s(&m.header.stamp) + 0.5 * f64::from(m.scan_time.max(0.0));
+                        if let (Some(shown), Some(at)) = (s.ego_sent, s.ego_hist.at(t_scan)) {
+                            mount = ur_pit_ros::mount_at(shown, at, mount);
+                        }
                         let (amin, inc, r) = scan_to_base(&m.ranges, m.angle_min, m.angle_increment, m.range_min, m.range_max, mount, beams);
                         let car = s.car.clone();
                         s.publish(Msg::Scan(Scan { t: now(), car, angle_min: amin, angle_inc: inc, ranges_mm: r }));
@@ -557,9 +567,13 @@ fn on_odom(st: &Rc<RefCell<St>>, m: &r2r::nav_msgs::msg::Odometry, ego: bool) {
         d: fr.map_or(0.0, |f| f.1),
     };
     if ego {
+        s.ego_hist.push(stamp_s(&m.header.stamp), c.x, c.y, c.yaw);
         s.ego = Some(c.clone());
     }
     if s.gate.allow(key, core_hz) {
+        if ego {
+            s.ego_sent = Some((c.x, c.y, c.yaw));
+        }
         s.publish(Msg::Car(c));
     }
 }
