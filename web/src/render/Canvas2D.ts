@@ -331,9 +331,14 @@ export class RaceCanvas2D {
       if (vis.scan && now) {
         const scan = series.scanAt(t);
         if (scan) {
+          // Place the scan with the car pose it was sent against (the last car frame before it; the bridge
+          // already moved the scan to that pose), not with the newest one: scans come at 10 Hz and car frames
+          // at 50 Hz, so with `now` the last scan rode along with the car for up to 100 ms and slid along the
+          // walls in fast turns (2026-12-04, nuc14).
+          const at = series.carAt(scan.t) ?? now;
           ctx.fillStyle = 'rgba(255, 93, 108, 0.85)';
-          const cos = Math.cos(now.yaw);
-          const sin = Math.sin(now.yaw);
+          const cos = Math.cos(at.yaw);
+          const sin = Math.sin(at.yaw);
           for (let i = 0; i < scan.ranges_mm.length; i++) {
             const rm = scan.ranges_mm[i];
             if (rm === 0 || rm > 30000) continue;
@@ -341,8 +346,8 @@ export class RaceCanvas2D {
             const a = scan.angle_min + i * scan.angle_inc;
             const lx = r * Math.cos(a);
             const ly = r * Math.sin(a);
-            const wx = now.x + lx * cos - ly * sin;
-            const wy = now.y + lx * sin + ly * cos;
+            const wx = at.x + lx * cos - ly * sin;
+            const wy = at.y + lx * sin + ly * cos;
             ctx.fillRect(toSx(wx) - 1.3, toSy(wy) - 1.3, 2.6, 2.6);
           }
         }
