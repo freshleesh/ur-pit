@@ -267,81 +267,90 @@ export function ControlBoardView({ board, staticInfo, lite, token, onRefreshStat
 
       <div className="dag-scroll">
         <div className="dag-columns" ref={dagColsRef}>
-          <svg className="dag-edges" aria-hidden="true">
-            {edgePaths.map((ep) => {
-              const focus = hoveredId ?? selectedId;
-              const hi = focus ? ep.from === focus || ep.to === focus : false;
-              const stroke = ep.live
-                ? hi
-                  ? '#3ee0ff'
-                  : 'rgba(61, 220, 151, 0.52)'
-                : 'rgba(255, 93, 108, 0.45)';
-              return (
-                <g key={ep.key}>
-                  <path
-                    d={ep.d}
-                    fill="none"
-                    stroke={stroke}
-                    strokeWidth={hi ? 2.4 : 1.5}
-                    strokeDasharray={ep.live ? undefined : '5 4'}
-                  />
-                  <circle cx={ep.x1} cy={ep.y1} r={hi ? 3.5 : 2.5} fill={stroke} />
-                  <circle cx={ep.x2} cy={ep.y2} r={hi ? 3.5 : 2.5} fill={stroke} />
-                </g>
-              );
-            })}
-          </svg>
+          {/* Edges in two layers (2026-12-04, nuc14): normally behind the blocks (a line never covers a block); the
+              lines of the hovered or selected block are drawn again above the blocks. */}
+          {(['under', 'over'] as const).map((layerName) => (
+            <svg key={layerName} className={`dag-edges ${layerName}`} aria-hidden="true">
+              {edgePaths.map((ep) => {
+                const focus = hoveredId ?? selectedId;
+                const hi = focus ? ep.from === focus || ep.to === focus : false;
+                if ((layerName === 'over') !== hi) return null;
+                const stroke = ep.live
+                  ? hi
+                    ? '#3ee0ff'
+                    : 'rgba(61, 220, 151, 0.52)'
+                  : 'rgba(255, 93, 108, 0.45)';
+                return (
+                  <g key={ep.key}>
+                    <path
+                      d={ep.d}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth={hi ? 2.4 : 1.5}
+                      strokeDasharray={ep.live ? undefined : '5 4'}
+                    />
+                    <circle cx={ep.x1} cy={ep.y1} r={hi ? 3.5 : 2.5} fill={stroke} />
+                    <circle cx={ep.x2} cy={ep.y2} r={hi ? 3.5 : 2.5} fill={stroke} />
+                  </g>
+                );
+              })}
+            </svg>
+          ))}
           {orderedLayers.map((layer) => {
             const mods = staticInfo.modules.filter((m) => m.layer === layer.id);
             return (
               <div key={layer.id} className={`dag-col ${layer.aside ? 'aside' : ''}`}>
                 <div className="dag-col-title">{layer.name}</div>
-                {mods.map((m) => {
-                  const lm = liteById.get(m.id);
-                  const health = lm?.h || 'stopped';
+                {mods.flatMap((m) => {
+                  // A slot is drawn as one block per variant (2026-12-04, nuc14): the stock block and the team's own
+                  // block side by side. Only the active variant runs; Start on another block switches the slot to it
+                  // (the board stops the running variant first), so two providers of one topic never run together.
                   const slot = slotById.get(m.slot || m.id);
                   const activeVar = slot ? (lite?.slots?.[slot.id] ?? lite?.active_slots?.[slot.id] ?? slot.active) : undefined;
+                  const variants: ({ id: string; name: string; description?: string } | undefined)[] = slot ? slot.variants : [undefined];
+                  return variants.map((v) => {
+                  const isActive = !v || v.id === activeVar;
+                  const lm = isActive ? liteById.get(m.id) : undefined;
+                  const health = isActive ? lm?.h || 'stopped' : 'stopped';
+                  const cardKey = v ? `${m.id}:${v.id}` : m.id;
+                  const startCard = async () => {
+                    if (v && slot && !isActive) {
+                      await requestSlotSwap(slot.id, v.id);
+                      // a running slot is restarted on the new variant by the board; a stopped one is started here
+                      if ((liteById.get(m.id)?.h || 'stopped') === 'stopped') void requestModuleOp(m.id, 'start');
+                    } else {
+                      void requestModuleOp(m.id, 'start');
+                    }
+                  };
 
                   return (
                     <div
-                      key={m.id}
-                      data-mod-id={m.id}
-                      className={`mod-card h-${health} ${selectedId === m.id ? 'sel' : ''}`}
+                      key={cardKey}
+                      data-mod-id={isActive ? m.id : cardKey}
+                      className={`mod-card h-${health} ${selectedId === m.id && isActive ? 'sel' : ''} ${isActive ? '' : 'standby'}`}
                       onMouseEnter={() => setHoveredId(m.id)}
                       onMouseLeave={() => setHoveredId((prev) => (prev === m.id ? null : prev))}
-                      onClick={() => setSelectedId((prev) => (prev === m.id ? null : m.id))}
+                      onClick={() => isActive && setSelectedId((prev) => (prev === m.id ? null : m.id))}
+                      title={v?.description || m.description}
                     >
                       <div className="mod-head">
                         <span className={`dot ${dotClass(health)}`} />
                         <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {m.name}
+                          {v ? v.name : m.name}
                         </span>
-                        {m.drives_car && <span className="tag ok">CAR</span>}
+                        {m.drives_car && isActive && <span className="tag ok">CAR</span>}
                       </div>
 
                       <div className="mod-sub mono">
-                        <span>{health}</span>
+                        <span>{v && !isActive ? `standby · ${slot?.name ?? ''}` : health}</span>
                         <span>
-                          {m.provides
-                            .map((p, idx) => (unmeasured(p) ? `—/${p.hz || 1}Hz` : `${lm?.pr[idx] ?? 0}/${p.hz || 1}Hz`))
-                            .join(' ')}
+                          {isActive
+                            ? m.provides
+                                .map((p, idx) => (unmeasured(p) ? `—/${p.hz || 1}Hz` : `${lm?.pr[idx] ?? 0}/${p.hz || 1}Hz`))
+                                .join(' ')
+                            : ''}
                         </span>
                       </div>
-
-                      {slot && (
-                        <div className="slot-pills" onClick={(e) => e.stopPropagation()}>
-                          {slot.variants.map((v) => (
-                            <button
-                              key={v.id}
-                              className={`slot-pill ${activeVar === v.id ? 'active' : ''}`}
-                              onClick={() => void requestSlotSwap(slot.id, v.id)}
-                              title={v.description || v.name}
-                            >
-                              {v.id.toUpperCase()}
-                            </button>
-                          ))}
-                        </div>
-                      )}
 
                       {m.managed && (
                         <div
@@ -351,13 +360,15 @@ export function ControlBoardView({ board, staticInfo, lite, token, onRefreshStat
                           <button
                             className="btn"
                             style={{ flex: 1, padding: '3px 6px', fontSize: 11 }}
-                            onClick={() => void requestModuleOp(m.id, 'start')}
+                            onClick={() => void startCard()}
+                            title={v && !isActive ? `switch ${slot?.name ?? 'slot'} to ${v.name} and start it` : undefined}
                           >
                             Start
                           </button>
                           <button
                             className="btn danger"
                             style={{ flex: 1, padding: '3px 6px', fontSize: 11 }}
+                            disabled={!isActive}
                             onClick={() => void requestModuleOp(m.id, 'stop')}
                           >
                             Stop
@@ -365,6 +376,7 @@ export function ControlBoardView({ board, staticInfo, lite, token, onRefreshStat
                           <button
                             className="btn"
                             style={{ flex: 1, padding: '3px 6px', fontSize: 11 }}
+                            disabled={!isActive}
                             onClick={() => void requestModuleOp(m.id, 'restart')}
                           >
                             Restart
@@ -373,6 +385,7 @@ export function ControlBoardView({ board, staticInfo, lite, token, onRefreshStat
                       )}
                     </div>
                   );
+                  });
                 })}
               </div>
             );

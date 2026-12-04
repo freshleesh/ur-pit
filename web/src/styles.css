@@ -487,6 +487,7 @@ select {
 
 .dag-columns {
   position: relative;
+  z-index: 0;            /* own stacking context: column backgrounds < edges (under) < blocks < edges (over) */
   display: flex;
   gap: 24px;
   min-width: max-content;
@@ -499,12 +500,15 @@ select {
   height: 100%;
   pointer-events: none;
   overflow: visible;
-  z-index: 2;
+  z-index: 1;
+}
+
+.dag-edges.over {
+  z-index: 3;
 }
 
 .dag-col {
-  position: relative;
-  z-index: 1;
+  position: relative;    /* no z-index: its blocks stack against the edge layers */
   width: 210px;
   background: rgba(17, 24, 41, 0.72);
   border: 1px solid var(--line);
@@ -531,6 +535,8 @@ select {
 }
 
 .mod-card {
+  position: relative;
+  z-index: 2;
   background: linear-gradient(180deg, var(--card2), var(--card));
   border: 1px solid var(--line);
   border-radius: 11px;
@@ -699,4 +705,16 @@ table.tbl th {
   max-height: 85vh;
   overflow: auto;
   padding: 16px;
+}
+
+/* nuc14 (2026-12-04): the inactive variant of a slot, drawn as its own block next to the active one.
+   Its content is dimmed, not the card itself: the card stays opaque so the edges behind it stay hidden. */
+.mod-card.standby {
+  border-style: dashed;
+}
+.mod-card.standby > * {
+  opacity: 0.55;
+}
+.mod-card.standby:hover > * {
+  opacity: 0.85;
 }
