@@ -35,6 +35,13 @@ pub enum Msg {
     /// Appended last, so files without it still read; older viewers cannot read files that
     /// contain it.
     Metrics(Metrics),
+    // ---- v1.1 (DESIGN_V2 §5): appended only; v1 recordings decode unchanged ----
+    /// Generic drawable layers (paths, points, circles, text) in the map or base_link frame. 13.
+    Overlay(OverlayFrame),
+    /// Voxel-downsampled, millimetre-quantised 3D points (on demand). 14.
+    PointCloud3D(Cloud3D),
+    /// Transform chain and header-stamp skew, for the TF health table. 15.
+    TfHealth(TfHealth),
 }
 
 impl Msg {
@@ -49,6 +56,9 @@ impl Msg {
             Msg::Ack(m) => Some(m.t),
             Msg::Stats(m) => Some(m.t),
             Msg::Metrics(m) => Some(m.t),
+            Msg::Overlay(m) => Some(m.t),
+            Msg::PointCloud3D(m) => Some(m.t),
+            Msg::TfHealth(m) => Some(m.t),
             _ => None,
         }
     }
@@ -64,6 +74,133 @@ pub enum ClientMsg {
     /// at most a window of unacknowledged bytes in flight; beyond it frames wait in the
     /// latest-wins slots (and are replaced), so lag cannot build up in network buffers.
     Credit(u64),
+    // ---- v1.1, appended ----
+    /// Which telemetry channels this viewer wants and at what rate. The car (un)subscribes its
+    /// ROS topics to match the union of what connected viewers ask for. Needs the token.
+    SetChannels(ChannelConfig),
+    /// Start / stop the car-side `.urtel` recording or drop a bookmark. Needs the token.
+    RecordControl {
+        /// `start` | `stop` | `bookmark`
+        action: String,
+        label: String,
+    },
+}
+
+/// Per-channel switch and rate (DESIGN_V2 §4 `bridge.channels`). Field order is the wire order.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RateChannel {
+    pub enabled: bool,
+    pub max_hz: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ScanChannel {
+    pub enabled: bool,
+    pub max_hz: f32,
+    pub max_beams: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Cloud3DChannel {
+    pub enabled: bool,
+    pub max_hz: f32,
+    pub max_points: u32,
+    pub voxel_m: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MapChannel {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ChannelConfig {
+    pub core: RateChannel,
+    pub scan: ScanChannel,
+    pub pointcloud3d: Cloud3DChannel,
+    pub overlays: RateChannel,
+    pub metrics: RateChannel,
+    pub tf: RateChannel,
+    pub map: MapChannel,
+}
+
+impl Default for ChannelConfig {
+    /// DESIGN_V2 §4 defaults: heavy channels (scan, 3D) off.
+    fn default() -> Self {
+        Self {
+            core: RateChannel { enabled: true, max_hz: 50.0 },
+            scan: ScanChannel { enabled: false, max_hz: 10.0, max_beams: 360 },
+            pointcloud3d: Cloud3DChannel { enabled: false, max_hz: 5.0, max_points: 4000, voxel_m: 0.05 },
+            overlays: RateChannel { enabled: true, max_hz: 10.0 },
+            metrics: RateChannel { enabled: true, max_hz: 20.0 },
+            tf: RateChannel { enabled: true, max_hz: 5.0 },
+            map: MapChannel { enabled: true },
+        }
+    }
+}
+
+/// One drawable of an [`OverlayFrame`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum OverlayKind {
+    Polyline(Vec<[f32; 2]>),
+    /// `[x, y, z]`.
+    Points(Vec<[f32; 3]>),
+    /// `[x, y, radius]`.
+    Circles(Vec<[f32; 3]>),
+    Text { x: f32, y: f32, text: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OverlayItem {
+    /// Layer name, e.g. `local_path`, `obstacles`, `pred` (the viewer toggles per layer).
+    pub layer: String,
+    /// `map` | `base_link`.
+    pub frame: String,
+    /// RGBA.
+    pub color: [u8; 4],
+    /// Line width hint.
+    pub width: f32,
+    pub kind: OverlayKind,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct OverlayFrame {
+    pub t: f64,
+    pub car: String,
+    pub items: Vec<OverlayItem>,
+}
+
+/// Points as structure-of-arrays, `value * scale_mm` millimetres (scale 1 → ±32.7 m).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Cloud3D {
+    pub t: f64,
+    pub car: String,
+    pub frame: String,
+    pub scale_mm: u16,
+    pub x_mm: Vec<i16>,
+    pub y_mm: Vec<i16>,
+    pub z_mm: Vec<i16>,
+    pub intensity: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TfLink {
+    pub parent: String,
+    pub child: String,
+    /// `[x, y, z]` [m].
+    pub tx: [f32; 3],
+    /// `[roll, pitch, yaw]` [rad].
+    pub rpy: [f32; 3],
+    /// Time since this transform was last received [ms].
+    pub age_ms: f32,
+    /// Receive time minus header stamp [ms].
+    pub stamp_skew_ms: f32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TfHealth {
+    pub t: f64,
+    pub links: Vec<TfLink>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -298,8 +435,9 @@ pub struct Event {
     pub value: Option<f64>,
 }
 
-/// Commands the viewer may send. Deliberately only localisation help: there are no drive,
-/// speed, state-machine or parameter commands, and none will be added (docs/PITWALL.md).
+/// Commands the viewer may send over the telemetry link. Only localisation help and the viewer's
+/// own stream (channels, recording): no drive, speed, state-machine or parameter commands here;
+/// those go through the Control Board's HTTP API with its tiers (DESIGN_V2 §6).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Command {
     /// RViz "2D Pose Estimate": published on `/initialpose` (frame `map`).
@@ -310,6 +448,12 @@ pub enum Command {
         /// Variances `[xx, yy, yaw-yaw]`.
         cov: [f32; 3],
     },
+    // ---- v1.1, appended. Sent as `ClientMsg::SetChannels` / `ClientMsg::RecordControl`; the
+    // server turns them into these commands so they share the token check, allow list and ack.
+    /// Telemetry channel selection of one viewer.
+    SetChannels(ChannelConfig),
+    /// `.urtel` recording on the car: `start` | `stop` | `bookmark`.
+    RecordControl { action: String, label: String },
 }
 
 impl Command {
@@ -317,6 +461,8 @@ impl Command {
     pub fn name(&self) -> &'static str {
         match self {
             Command::SetInitialPose { .. } => "initial_pose",
+            Command::SetChannels(_) => "channels",
+            Command::RecordControl { .. } => "record",
         }
     }
 }

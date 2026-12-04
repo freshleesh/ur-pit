@@ -26,7 +26,7 @@
 
 use crate::file::Writer;
 use crate::{
-    encode, read_frame, wall_time, ClientHello, ClientMsg, Command, CommandAck, Event, LinkStats,
+    encode, read_frame, wall_time, ClientHello, ClientMsg, Command, CommandAck, CommandReq, Event, LinkStats,
     Msg, Pong, ServerHello, PROTOCOL_VERSION,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -81,6 +81,16 @@ pub struct ServerConfig {
     pub record: Option<PathBuf>,
 }
 
+/// A token validator shared with the accept threads.
+#[derive(Clone)]
+pub struct TokenCheck(pub std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for TokenCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TokenCheck")
+    }
+}
+
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
@@ -118,6 +128,9 @@ enum Kind {
     Obstacles,
     Scan,
     Metrics,
+    Overlay,
+    Cloud3D,
+    Tf,
 }
 
 type Key = (Kind, String);
@@ -135,6 +148,8 @@ struct Client {
     id: u64,
     name: String,
     authenticated: bool,
+    /// The hello's token, checked again by `Server::recheck_auth` (logout, password change).
+    token: String,
     out: Mutex<Out>,
     cv: Condvar,
     sent: AtomicU64,
@@ -177,6 +192,8 @@ struct Hub {
     rec: Option<SyncSender<Frame>>,
     rec_dropped: AtomicU64,
     cmd_tx: SyncSender<CommandIn>,
+    /// Extra check for the hello's token (password-login sessions), set with `Server::set_auth`.
+    auth: Mutex<Option<TokenCheck>>,
     next_id: AtomicU64,
     published: AtomicU64,
     rate_limited: AtomicU64,
@@ -209,6 +226,9 @@ fn key_of(m: &Msg) -> Option<Key> {
         Msg::Obstacles(o) => (Kind::Obstacles, o.car.clone()),
         Msg::Scan(s) => (Kind::Scan, s.car.clone()),
         Msg::Metrics(m) => (Kind::Metrics, m.car.clone()),
+        Msg::Overlay(o) => (Kind::Overlay, o.car.clone()),
+        Msg::PointCloud3D(c) => (Kind::Cloud3D, c.car.clone()),
+        Msg::TfHealth(_) => (Kind::Tf, String::new()),
         _ => return None,
     })
 }
@@ -287,6 +307,7 @@ impl Server {
             rec,
             rec_dropped: AtomicU64::new(0),
             cmd_tx,
+            auth: Mutex::new(None),
             next_id: AtomicU64::new(1),
             published: AtomicU64::new(0),
             rate_limited: AtomicU64::new(0),
@@ -379,6 +400,33 @@ impl Server {
         );
     }
 
+    /// Also accept hello tokens this function approves (e.g. password-login sessions), next to the
+    /// shared `token` of the configuration.
+    pub fn set_auth(&self, f: TokenCheck) {
+        *self.hub.auth.lock().unwrap() = Some(f);
+    }
+
+    /// Closes the connections of authenticated viewers whose token is no longer accepted (a session
+    /// logged out or made with a changed password). They reconnect and are asked to log in again.
+    /// Returns how many were closed.
+    pub fn recheck_auth(&self) -> usize {
+        let h = &self.hub;
+        let auth = h.auth.lock().unwrap().clone();
+        let mut n = 0;
+        for c in h.clients.lock().unwrap().iter() {
+            if !c.authenticated || c.out.lock().unwrap().closed {
+                continue;
+            }
+            let ok = (!h.cfg.token.is_empty() && c.token == h.cfg.token) || auth.as_ref().is_some_and(|f| (f.0)(&c.token));
+            if !ok {
+                eprintln!("[pitwall] {}: login no longer valid, disconnecting", c.name);
+                c.close();
+                n += 1;
+            }
+        }
+        n
+    }
+
     pub fn stats(&self) -> ServerStats {
         let h = &self.hub;
         let cl = h.clients.lock().unwrap();
@@ -460,7 +508,30 @@ fn ack_inner(
     }
 }
 
-fn refuse(mut s: TcpStream, reason: &str, car: &str) {
+/// Next client message on either transport.
+fn read_client(rd: &mut TcpStream, ws: bool) -> io::Result<Option<ClientMsg>> {
+    if !ws {
+        return read_frame::<_, ClientMsg>(rd);
+    }
+    match crate::ws::read_message(rd, crate::MAX_FRAME)? {
+        None => Ok(None),
+        Some(b) => postcard::from_bytes(&b).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+    }
+}
+
+/// Appends a length-prefixed frame to `buf` in the client's wire format; returns the bytes that
+/// count against the credit window (the whole frame on TCP, the postcard payload on WebSocket).
+fn push_wire(f: &[u8], ws: bool, buf: &mut Vec<u8>) -> u64 {
+    if ws {
+        crate::ws::push_binary(&f[4..], buf);
+        (f.len() - 4) as u64
+    } else {
+        buf.extend_from_slice(f);
+        f.len() as u64
+    }
+}
+
+fn refuse_on(mut s: TcpStream, reason: &str, car: &str, ws: bool) {
     let hello = ServerHello {
         version: PROTOCOL_VERSION,
         accepted: false,
@@ -469,7 +540,12 @@ fn refuse(mut s: TcpStream, reason: &str, car: &str) {
         server_t: wall_time(),
         ..Default::default()
     };
-    let _ = s.write_all(&encode(&Msg::Hello(hello)));
+    let mut buf = Vec::new();
+    push_wire(&encode(&Msg::Hello(hello)), ws, &mut buf);
+    if ws {
+        buf.extend_from_slice(&crate::ws::close_frame());
+    }
+    let _ = s.write_all(&buf);
     let _ = s.shutdown(Shutdown::Both);
 }
 
@@ -480,11 +556,22 @@ fn handle_client(h: Arc<Hub>, s: TcpStream) {
     set_sndbuf(&s, h.cfg.sndbuf);
     let _ = s.set_write_timeout(Some(h.cfg.write_timeout));
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    // Raw framed TCP or a WebSocket upgrade on the same port: an HTTP request starts with "GET ".
+    let mut first = [0u8; 4];
+    let ws = matches!(s.peek(&mut first), Ok(4)) && &first == b"GET ";
+    let mut s = s;
+    if ws {
+        if let Err(e) = crate::ws::handshake(&mut s) {
+            eprintln!("[pitwall] WebSocket handshake from {peer} failed: {e}");
+            return;
+        }
+    }
+    let refuse = |s: TcpStream, r: &str, car: &str| refuse_on(s, r, car, ws);
     let mut rd = match s.try_clone() {
         Ok(r) => r,
         Err(_) => return,
     };
-    let hello: ClientHello = match read_frame::<_, ClientMsg>(&mut rd) {
+    let hello: ClientHello = match read_client(&mut rd, ws) {
         Ok(Some(ClientMsg::Hello(hl))) => hl,
         _ => return refuse(s, "expected a hello", &h.cfg.car),
     };
@@ -496,7 +583,8 @@ fn handle_client(h: Arc<Hub>, s: TcpStream) {
         eprintln!("[pitwall] refused {peer}: {r}");
         return refuse(s, &r, &h.cfg.car);
     }
-    let authenticated = !h.cfg.token.is_empty() && hello.token == h.cfg.token;
+    let authenticated = (!h.cfg.token.is_empty() && hello.token == h.cfg.token)
+        || h.auth.lock().unwrap().as_ref().is_some_and(|f| (f.0)(&hello.token));
     if h.cfg.telemetry_needs_token && !authenticated {
         eprintln!("[pitwall] refused {peer}: bad token");
         return refuse(s, "token required", &h.cfg.car);
@@ -526,6 +614,7 @@ fn handle_client(h: Arc<Hub>, s: TcpStream) {
         id,
         name: name.clone(),
         authenticated,
+        token: hello.token.clone(),
         out: Mutex::new(Out {
             latest: BTreeMap::new(),
             queue: VecDeque::new(),
@@ -557,12 +646,12 @@ fn handle_client(h: Arc<Hub>, s: TcpStream) {
         .name("pitwall-write".into())
         .spawn(move || {
             lower_priority();
-            writer_loop(&wc, s, window);
+            writer_loop(&wc, s, window, ws);
             wc.close();
         });
     let _ = rd.set_read_timeout(None);
     loop {
-        match read_frame::<_, ClientMsg>(&mut rd) {
+        match read_client(&mut rd, ws) {
             Ok(Some(ClientMsg::Ping(p))) => {
                 client.push_queue(
                     encode(&Msg::Pong(Pong {
@@ -572,7 +661,15 @@ fn handle_client(h: Arc<Hub>, s: TcpStream) {
                     .into(),
                 );
             }
-            Ok(Some(ClientMsg::Command(req))) => {
+            Ok(Some(m @ (ClientMsg::Command(_) | ClientMsg::SetChannels(_) | ClientMsg::RecordControl { .. }))) => {
+                let req = match m {
+                    ClientMsg::Command(r) => r,
+                    ClientMsg::SetChannels(c) => CommandReq { id: 0, cmd: Command::SetChannels(c) },
+                    ClientMsg::RecordControl { action, label } => {
+                        CommandReq { id: 0, cmd: Command::RecordControl { action, label } }
+                    }
+                    _ => unreachable!(),
+                };
                 let name_ok = h.cfg.allow_commands.iter().any(|c| c == req.cmd.name());
                 let reject = if !client.authenticated {
                     Some(if h.cfg.token.is_empty() {
@@ -635,7 +732,7 @@ fn handle_client(h: Arc<Hub>, s: TcpStream) {
     );
 }
 
-fn writer_loop(c: &Client, mut s: TcpStream, window: u64) {
+fn writer_loop(c: &Client, mut s: TcpStream, window: u64, ws: bool) {
     let mut last_stats = Instant::now();
     let mut bytes_since = 0u64;
     loop {
@@ -669,8 +766,9 @@ fn writer_loop(c: &Client, mut s: TcpStream, window: u64) {
         };
         let mut buf = Vec::new();
         let mut n = 0u64;
+        let mut counted = 0u64;
         for f in queue.iter().chain(latest.values()) {
-            buf.extend_from_slice(f);
+            counted += push_wire(f, ws, &mut buf);
             n += 1;
         }
         if last_stats.elapsed() >= Duration::from_secs(1) {
@@ -682,7 +780,7 @@ fn writer_loop(c: &Client, mut s: TcpStream, window: u64) {
                 bytes_per_s: bytes_since as f64 / dt,
                 clients: 0,
             };
-            buf.extend_from_slice(&encode(&Msg::Stats(st)));
+            counted += push_wire(&encode(&Msg::Stats(st)), ws, &mut buf);
             last_stats = Instant::now();
             bytes_since = 0;
         }
@@ -693,8 +791,11 @@ fn writer_loop(c: &Client, mut s: TcpStream, window: u64) {
             break;
         }
         bytes_since += buf.len() as u64;
-        c.bytes.fetch_add(buf.len() as u64, Ordering::Relaxed);
+        c.bytes.fetch_add(counted, Ordering::Relaxed);
         c.sent.fetch_add(n, Ordering::Relaxed);
+    }
+    if ws {
+        let _ = s.write_all(&crate::ws::close_frame());
     }
     let _ = s.shutdown(Shutdown::Both);
 }
@@ -718,6 +819,114 @@ mod tests {
         s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         crate::write_frame(&mut s, &hello(token)).unwrap();
         s
+    }
+
+    /// A browser-like WebSocket client: handshake, masked binary frames, one postcard msg each.
+    fn ws_connect(addr: std::net::SocketAddr, token: &str) -> TcpStream {
+        use std::io::{BufRead, BufReader};
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        s.write_all(b"GET /telemetry HTTP/1.1\r\nHost: car\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").unwrap();
+        let mut r = BufReader::new(s.try_clone().unwrap());
+        let mut status = String::new();
+        r.read_line(&mut status).unwrap();
+        assert!(status.contains("101"), "{status}");
+        let mut accept = String::new();
+        loop {
+            let mut l = String::new();
+            r.read_line(&mut l).unwrap();
+            if l.to_ascii_lowercase().starts_with("sec-websocket-accept:") {
+                accept = l.split(':').nth(1).unwrap().trim().to_string();
+            }
+            if l == "\r\n" {
+                break;
+            }
+        }
+        assert_eq!(accept, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+        ws_send(&mut s, &hello(token));
+        s
+    }
+
+    fn ws_send(s: &mut TcpStream, m: &ClientMsg) {
+        let body = postcard::to_stdvec(m).unwrap();
+        let mask = [7u8, 1, 9, 3];
+        let mut f = vec![0x82, 0x80 | body.len() as u8];
+        f.extend_from_slice(&mask);
+        f.extend(body.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+        s.write_all(&f).unwrap();
+    }
+
+    /// Next server message: an unmasked binary frame holding exactly one postcard Msg.
+    fn ws_next(s: &mut TcpStream) -> (Msg, usize) {
+        use std::io::Read;
+        let mut h = [0u8; 2];
+        s.read_exact(&mut h).unwrap();
+        assert_eq!(h[0], 0x82, "binary, FIN, no fragments");
+        assert_eq!(h[1] & 0x80, 0, "server frames are not masked");
+        let mut n = (h[1] & 0x7F) as usize;
+        if n == 126 {
+            let mut b = [0u8; 2];
+            s.read_exact(&mut b).unwrap();
+            n = u16::from_be_bytes(b) as usize;
+        } else if n == 127 {
+            let mut b = [0u8; 8];
+            s.read_exact(&mut b).unwrap();
+            n = u64::from_be_bytes(b) as usize;
+        }
+        let mut body = vec![0u8; n];
+        s.read_exact(&mut body).unwrap();
+        (postcard::from_bytes(&body).unwrap(), n)
+    }
+
+    #[test]
+    fn websocket_and_raw_tcp_on_the_same_port() {
+        let (srv, _rx) = Server::start(ServerConfig {
+            bind: "127.0.0.1:0".into(),
+            car: "wscar".into(),
+            window: 1 << 20,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut w = ws_connect(srv.local_addr, "");
+        let (m, _) = ws_next(&mut w);
+        assert!(matches!(m, Msg::Hello(ref h) if h.accepted && h.car == "wscar"), "{m:?}");
+        let mut t = connect(srv.local_addr, "");
+        assert!(matches!(next(&mut t), Msg::Hello(h) if h.accepted));
+        std::thread::sleep(Duration::from_millis(100));
+        srv.publish(&Msg::Car(CarState { t: 1.0, car: "ego".into(), vx: 2.5, ..Default::default() }));
+        let got = loop {
+            let (m, n) = ws_next(&mut w);
+            if let Msg::Car(c) = m {
+                break (c, n);
+            }
+        };
+        assert_eq!(got.0.vx, 2.5);
+        assert_eq!(got.1, postcard::to_stdvec(&Msg::Car(got.0.clone())).unwrap().len(), "credit counts the postcard payload");
+        loop {
+            if let Msg::Car(c) = next(&mut t) {
+                assert_eq!(c.vx, 2.5);
+                break;
+            }
+        }
+        // Credit and a ping over WebSocket are understood.
+        ws_send(&mut w, &ClientMsg::Credit(1_000));
+        ws_send(&mut w, &ClientMsg::Ping(crate::Ping { client_t: 5.0 }));
+        let pong = loop {
+            if let (Msg::Pong(p), _) = ws_next(&mut w) {
+                break p;
+            }
+        };
+        assert_eq!(pong.client_t, 5.0);
+    }
+
+    #[test]
+    fn websocket_text_frame_closes() {
+        let (srv, _rx) = Server::start(ServerConfig { bind: "127.0.0.1:0".into(), ..Default::default() }).unwrap();
+        let mut w = ws_connect(srv.local_addr, "");
+        let _ = ws_next(&mut w);
+        w.write_all(&[0x81, 0x80 | 2, 0, 0, 0, 0, b'h', b'i']).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(srv.stats().clients, 0, "a text frame must close the connection");
     }
 
     fn next(s: &mut TcpStream) -> Msg {
@@ -932,5 +1141,22 @@ mod tests {
         assert!(
             matches!(next(&mut s), Msg::Hello(h) if !h.accepted && h.reason.contains("version"))
         );
+    }
+    #[test]
+    fn recheck_auth_disconnects_revoked_sessions() {
+        let cfg = ServerConfig { bind: "127.0.0.1:0".into(), telemetry_needs_token: true, ..Default::default() };
+        let (srv, _c) = Server::start(cfg).unwrap();
+        let valid = Arc::new(Mutex::new(vec!["s1".to_string(), "s2".to_string()]));
+        let v = valid.clone();
+        srv.set_auth(TokenCheck(Arc::new(move |t: &str| v.lock().unwrap().iter().any(|x| x == t))));
+        let mut a = connect(srv.local_addr, "s1");
+        assert!(matches!(next(&mut a), Msg::Hello(h) if h.accepted));
+        let mut b = connect(srv.local_addr, "s2");
+        assert!(matches!(next(&mut b), Msg::Hello(h) if h.accepted));
+        wait_clients(&srv, 2);
+        assert_eq!(srv.recheck_auth(), 0, "nothing revoked");
+        valid.lock().unwrap().retain(|x| x != "s1"); // s1 logged out
+        assert_eq!(srv.recheck_auth(), 1);
+        wait_clients(&srv, 1);
     }
 }

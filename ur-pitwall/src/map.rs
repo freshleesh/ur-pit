@@ -10,7 +10,7 @@ use egui::emath::TSTransform;
 use egui::epaint::{Mesh, PathShape, PathStroke};
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 use std::time::Instant;
-use ur_telemetry::{CarState, MapImage, Track};
+use ur_telemetry::{CarState, MapImage, Scan, Track};
 
 /// Real car size (F1TENTH) [m]; chevrons are drawn 1.2× this, at least 16 px long.
 const CAR_L: f32 = 0.51;
@@ -28,6 +28,7 @@ pub struct Layers {
     pub pred: bool,
     pub ego_pred: bool,
     pub dets: bool,
+    pub scan: bool,
 }
 
 impl Layers {
@@ -43,6 +44,7 @@ impl Layers {
             pred: true,
             ego_pred: true,
             dets: true,
+            scan: true,
         }
     }
 }
@@ -90,6 +92,60 @@ struct Cache {
     map_tex: Option<egui::TextureHandle>,
     map_rect: Rect,
     tex_key: u64,
+    grid: Option<Grid>,
+}
+
+/// The occupancy map as walls, to score a scan against it.
+struct Grid {
+    w: usize,
+    h: usize,
+    origin: [f32; 2],
+    res: f32,
+    wall: Vec<bool>,
+}
+
+impl Grid {
+    fn new(img: &MapImage) -> Self {
+        let wall = img.cells().iter().map(|&v| (50..=100).contains(&v)).collect();
+        Self { w: img.width as usize, h: img.height as usize, origin: [img.origin[0], img.origin[1]], res: img.resolution, wall }
+    }
+
+    /// `Some(true)` when a wall is within one cell of the point (map frame), `None` outside the map.
+    fn hits(&self, p: [f32; 2]) -> Option<bool> {
+        let c = ((p[0] - self.origin[0]) / self.res).floor() as i64;
+        let r = ((p[1] - self.origin[1]) / self.res).floor() as i64;
+        if c < 0 || r < 0 || c >= self.w as i64 || r >= self.h as i64 {
+            return None;
+        }
+        for dr in -1..=1i64 {
+            for dc in -1..=1i64 {
+                let (rr, cc) = (r + dr, c + dc);
+                if rr >= 0 && cc >= 0 && rr < self.h as i64 && cc < self.w as i64 && self.wall[rr as usize * self.w + cc as usize] {
+                    return Some(true);
+                }
+            }
+        }
+        Some(false)
+    }
+
+    /// Bounds of the explored part (free or wall cells), in the map frame.
+    fn bounds(&self, cells: &[u8]) -> Rect {
+        let (mut lo, mut hi) = ([usize::MAX; 2], [0usize; 2]);
+        for r in 0..self.h {
+            for c in 0..self.w {
+                if cells[r * self.w + c] != 255 {
+                    lo = [lo[0].min(c), lo[1].min(r)];
+                    hi = [hi[0].max(c), hi[1].max(r)];
+                }
+            }
+        }
+        if lo[0] == usize::MAX {
+            return Rect::NOTHING;
+        }
+        let x = |c: usize| self.origin[0] + c as f32 * self.res;
+        let y = |r: usize| self.origin[1] + r as f32 * self.res;
+        Rect::from_min_max(w([x(lo[0]), y(hi[1] + 1)]), w([x(hi[0] + 1), y(lo[1])]))
+    }
 }
 
 pub struct MapView {
@@ -353,7 +409,7 @@ fn build_static(track: &Track, zoom: f32) -> (Vec<Mesh>, Rect) {
     (vec![m, bands, lines, race, kerbs, boxes], bounds)
 }
 
-fn map_texture(ui: &Ui, img: &MapImage) -> (egui::TextureHandle, Rect) {
+fn map_texture(ui: &Ui, img: &MapImage, explored: bool) -> (egui::TextureHandle, Rect) {
     let (wd, ht) = (img.width as usize, img.height as usize);
     let cells = img.cells();
     let mut px = vec![Color32::TRANSPARENT; wd * ht];
@@ -363,6 +419,17 @@ fn map_texture(ui: &Ui, img: &MapImage) -> (egui::TextureHandle, Rect) {
     for row in 0..ht {
         for col in 0..wd {
             let v = cells[row * wd + col];
+            if explored {
+                // Mapping view (no track): explored free space tinted, every wall cell drawn.
+                px[(ht - 1 - row) * wd + col] = if v < 50 {
+                    ACCENT_BRIGHT.gamma_multiply(0.18)
+                } else if v <= 100 {
+                    TEXT.gamma_multiply(0.85)
+                } else {
+                    Color32::TRANSPARENT
+                };
+                continue;
+            }
             if !(50..=100).contains(&v) {
                 continue;
             }
@@ -414,6 +481,7 @@ impl MapView {
         live: bool,
         vmax: f32,
         filter_active: bool,
+        scan: Option<&Scan>,
     ) -> MapOutput {
         let mut out = MapOutput { send_pose: None };
         let painter = ui.painter_at(rect);
@@ -424,23 +492,34 @@ impl MapView {
         // Static cache.
         let zq = (self.zoom.log2() * 2.0).round() as i32;
         let rev = run.map_or(0, |r| r.static_rev);
-        if let Some(track) = track {
+        let map_img = run.and_then(|r| r.map.as_ref()).filter(|m| m.width > 0);
+        if track.is_some() || map_img.is_some() {
             let key = (run_idx, rev, zq);
             if self.cache.as_ref().is_none_or(|c| c.key != key) {
                 let zoom_q = 2f32.powf(zq as f32 / 2.0);
-                let (meshes, bounds) = build_static(track, zoom_q);
-                let (map_tex, map_rect, tex_key) = match self.cache.take() {
+                let (meshes, mut bounds) = match track {
+                    Some(t) => build_static(t, zoom_q),
+                    None => (Vec::new(), Rect::NOTHING),
+                };
+                let (map_tex, map_rect, tex_key, grid) = match self.cache.take() {
                     Some(c) if c.tex_key == rev && c.key.0 == run_idx => {
-                        (c.map_tex, c.map_rect, c.tex_key)
+                        (c.map_tex, c.map_rect, c.tex_key, c.grid)
                     }
-                    _ => match run.and_then(|r| r.map.as_ref()) {
-                        Some(img) if img.width > 0 => {
-                            let (t, r) = map_texture(ui, img);
-                            (Some(t), r, rev)
+                    _ => match map_img {
+                        Some(img) => {
+                            let (t, r) = map_texture(ui, img, track.is_none());
+                            (Some(t), r, rev, Some(Grid::new(img)))
                         }
-                        _ => (None, Rect::NOTHING, rev),
+                        _ => (None, Rect::NOTHING, rev, None),
                     },
                 };
+                if track.is_none() {
+                    // Mapping view: fit to what has been explored so far.
+                    bounds = match (&grid, map_img) {
+                        (Some(g), Some(img)) => g.bounds(&img.cells()),
+                        _ => Rect::NOTHING,
+                    };
+                }
                 self.cache = Some(Cache {
                     key,
                     meshes,
@@ -448,6 +527,7 @@ impl MapView {
                     map_tex,
                     map_rect,
                     tex_key,
+                    grid,
                 });
             }
         }
@@ -538,7 +618,7 @@ impl MapView {
                 &painter,
                 rect,
                 if live {
-                    "waiting for the car's track…"
+                    "waiting for the car's track or map…"
                 } else {
                     "no track in this recording"
                 },
@@ -567,6 +647,42 @@ impl MapView {
                         PathStroke::new(2.0, c.color.gamma_multiply(0.55)),
                     ));
                 }
+            }
+        }
+        // Laser scan of the focused car at its pose, scored against the map.
+        if let (true, Some(sc), Some(f)) = (self.layers.scan, scan, focus) {
+            let (cy, sy) = (f.frame.yaw.cos(), f.frame.yaw.sin());
+            let grid = self.cache.as_ref().and_then(|c| c.grid.as_ref());
+            let (mut on, mut inside) = (0usize, 0usize);
+            for (k, &mm) in sc.ranges_mm.iter().enumerate() {
+                if mm == 0 {
+                    continue;
+                }
+                let (r, a) = (mm as f32 / 1000.0, sc.angle_min + k as f32 * sc.angle_inc);
+                let (bx, by) = (r * a.cos(), r * a.sin());
+                let p = [f.frame.x + cy * bx - sy * by, f.frame.y + sy * bx + cy * by];
+                let hit = grid.and_then(|g| g.hits(p));
+                if let Some(h) = hit {
+                    inside += 1;
+                    on += h as usize;
+                }
+                let col = match hit {
+                    Some(true) => GOOD,
+                    Some(false) => TARGET,
+                    None => ACCENT_BRIGHT,
+                };
+                painter.circle_filled(sp(p), 1.8, col);
+            }
+            if inside >= 20 {
+                let pct = 100.0 * on as f32 / inside as f32;
+                let col = if pct >= 70.0 { GOOD } else if pct >= 40.0 { TARGET } else { BAD };
+                painter.text(
+                    rect.left_top() + vec2(14.0, 12.0),
+                    Align2::LEFT_TOP,
+                    format!("SCAN ↔ MAP  {pct:.0} %  · {inside} pts"),
+                    semi(12.0),
+                    col,
+                );
             }
         }
         // Stack internals of the focused car.
@@ -825,6 +941,7 @@ impl MapView {
             ui.menu_button(egui::RichText::new("LAYERS").font(semi(11.0)).color(TEXT_MUTED), |ui| {
                 let l = &mut self.layers;
                 ui.checkbox(&mut l.map_image, "occupancy map");
+                ui.checkbox(&mut l.scan, "laser scan (vs map)");
                 ui.checkbox(&mut l.sectors, "OT sectors");
                 ui.checkbox(&mut l.raceline, "raceline");
                 ui.checkbox(&mut l.trails, "trails");

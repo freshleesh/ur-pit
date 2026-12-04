@@ -1,0 +1,539 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Control Board · UNICORN Racing</title>
+<link rel="icon" type="image/png" href="favicon.png">
+<style>
+:root{
+  --bg:#0b0e14; --bg2:#10141d; --panel:#151a24; --card:#1a2030; --card2:#1f2638; --line:#2c3446; --line2:#3a4458;
+  --text:#e6ebf5; --dim:#8d97ab; --dim2:#5e687c;
+  --ok:#3ddc97; --ok2:#1fa874; --run:#4aa8ff; --warn:#ffb547; --bad:#ff5d6c; --off:#5e687c; --ext:#b48cff;
+  --accent:#8fa8ff; --accent2:#3ee0ff; --brand:#8fa8ff; --navy:#0d1b4b;
+  --mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, monospace;
+  --sans: "Inter", "Pretendard", system-ui, -apple-system, "Segoe UI", "Noto Sans KR", sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font-family:var(--sans);font-size:13px}
+body{background:
+  radial-gradient(1200px 600px at 15% -10%, rgba(143,168,255,.13), transparent 60%),
+  radial-gradient(900px 500px at 110% 10%, rgba(62,224,255,.08), transparent 60%), var(--bg)}
+button{font-family:inherit}
+/* top bar */
+.top{display:flex;align-items:center;gap:14px;padding:12px 18px;border-bottom:1px solid var(--line);
+  background:linear-gradient(180deg,rgba(21,26,36,.95),rgba(16,20,29,.85));backdrop-filter:blur(8px);position:sticky;top:0;z-index:20}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.2px;font-size:15px}
+.logo{height:34px;width:auto;filter:drop-shadow(0 0 10px rgba(143,168,255,.45))}
+.kicker{display:block;color:var(--brand);font-weight:800;font-size:9.5px;letter-spacing:2.2px;text-transform:uppercase;margin-bottom:1px}
+.watermark{position:fixed;right:-40px;bottom:-30px;width:560px;opacity:.035;pointer-events:none;z-index:0;filter:grayscale(.2)}
+.drive img{height:15px;width:auto;margin-right:-2px}
+.drive.off img{filter:grayscale(1) brightness(.8) sepia(1) hue-rotate(-50deg) saturate(4)}
+.brand small{display:block;color:var(--dim);font-weight:500;font-size:11px;margin-top:1px}
+.spacer{flex:1}
+.pill{display:flex;align-items:center;gap:8px;padding:7px 12px;border-radius:999px;border:1px solid var(--line2);background:var(--panel);color:var(--dim);white-space:nowrap}
+.pill b{color:var(--text);font-weight:650}
+.drive{font-weight:700;letter-spacing:.3px}
+.mode{font-weight:900;letter-spacing:1.5px;padding:7px 12px;border-radius:9px;font-size:12px}
+.mode.sim{color:#9fd0ff;background:rgba(74,168,255,.14);border:1px solid rgba(74,168,255,.55)}
+.mode.real{color:#ffd2d6;background:rgba(255,93,108,.16);border:1px solid rgba(255,93,108,.7);box-shadow:0 0 18px rgba(255,93,108,.3)}
+.asidelbl{position:absolute;font-size:10px;letter-spacing:1.4px;text-transform:uppercase;color:var(--dim2);font-weight:800}
+.drive.on{border-color:rgba(61,220,151,.6);color:var(--ok);box-shadow:0 0 22px rgba(61,220,151,.25), inset 0 0 12px rgba(61,220,151,.08)}
+.drive.off{border-color:rgba(255,93,108,.55);color:var(--bad);box-shadow:0 0 22px rgba(255,93,108,.2)}
+.drive.danger{background:rgba(255,93,108,.16);animation:alarm 1.1s infinite}
+@keyframes alarm{0%,100%{box-shadow:0 0 0 0 rgba(255,93,108,.55)}50%{box-shadow:0 0 0 8px rgba(255,93,108,0)}}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--off);flex:none}
+.dot.ok{background:var(--ok);box-shadow:0 0 10px var(--ok);animation:pulse 2s infinite}
+.dot.run{background:var(--run);box-shadow:0 0 10px var(--run);animation:pulse 1s infinite}
+.dot.warn{background:var(--warn);box-shadow:0 0 10px var(--warn)}
+.dot.bad{background:var(--bad);box-shadow:0 0 10px var(--bad);animation:pulse 1.2s infinite}
+.dot.ext{background:var(--ext);box-shadow:0 0 10px var(--ext)}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.45}}
+.btn{border:1px solid var(--line2);background:var(--card);color:var(--text);padding:7px 12px;border-radius:10px;cursor:pointer;transition:.15s}
+.btn:hover{border-color:var(--accent);box-shadow:0 0 0 3px rgba(111,140,255,.15)}
+.btn.primary{background:linear-gradient(135deg,#8fa8ff,#5f7cff);border:none;color:#0a1233;font-weight:800}
+.btn.danger{border-color:rgba(255,93,108,.6);color:#ffd2d6;background:rgba(255,93,108,.12)}
+.btn.ghost{background:transparent}
+.btn.link{border-color:rgba(143,168,255,.55);color:#dfe6ff;background:linear-gradient(135deg,rgba(143,168,255,.16),rgba(143,168,255,.05));display:flex;gap:7px;align-items:center}
+.btn.link img{height:14px}
+.cmdbox{display:flex;gap:8px;align-items:center;background:#080a0f;border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-family:var(--mono);font-size:12px;margin:8px 0}
+.cmdbox code{flex:1;overflow:auto;white-space:nowrap}
+.spin{display:inline-block;width:14px;height:14px;border-radius:50%;border:2px solid rgba(143,168,255,.3);border-top-color:var(--brand);animation:spin .8s linear infinite;vertical-align:-2px;margin-right:6px}
+.btn:disabled{opacity:.4;cursor:not-allowed;box-shadow:none}
+input.tok{background:var(--bg2);border:1px solid var(--line2);color:var(--text);border-radius:10px;padding:7px 10px;width:120px;font-family:var(--mono)}
+/* layout */
+.main{position:relative;height:calc(100vh - 57px)}
+.graphwrap{position:absolute;inset:0;overflow:auto;z-index:1}
+.graph{position:relative;margin:18px 22px 60px 22px}
+svg.edges{position:absolute;inset:0;pointer-events:none;overflow:visible}
+.lane{position:absolute;top:0;bottom:0;border-left:1px dashed rgba(58,68,88,.4)}
+.lane span{position:absolute;left:10px;top:4px;font-size:10px;letter-spacing:1.4px;text-transform:uppercase;color:var(--dim2);font-weight:800;white-space:nowrap}
+.root{position:absolute;padding:9px 18px;border-radius:999px;border:1px solid var(--line2);background:var(--panel);font-weight:650;
+  box-shadow:0 6px 30px rgba(0,0,0,.35)}
+/* module card */
+.card{position:absolute;width:var(--cw);border-radius:16px;border:1px solid var(--line);background:linear-gradient(180deg,var(--card2),var(--card));
+  padding:11px 12px 10px 12px;cursor:pointer;transition:border-color .2s, box-shadow .25s, transform .15s;box-shadow:0 8px 28px rgba(0,0,0,.35)}
+.card:hover{transform:translateY(-2px)}
+.card.sel{border-color:var(--accent);box-shadow:0 0 0 2px rgba(111,140,255,.35),0 10px 34px rgba(0,0,0,.45)}
+.card.h-running{border-color:rgba(61,220,151,.35)}
+.card.h-degraded,.card.h-blocked{border-color:rgba(255,181,71,.55)}
+.card.h-failed{border-color:rgba(255,93,108,.7)}
+.card.h-external{border-color:rgba(180,140,255,.45)}
+.card.h-stopped,.card.h-offline{opacity:.72}
+.card.doomed{border-color:var(--bad)!important;box-shadow:0 0 0 2px rgba(255,93,108,.35),0 0 34px rgba(255,93,108,.35)!important;animation:shake .5s 1}
+.card.needed{border-color:var(--warn)!important;box-shadow:0 0 0 2px rgba(255,181,71,.35),0 0 30px rgba(255,181,71,.3)!important}
+@keyframes shake{0%,100%{transform:none}25%{transform:translateX(-2px)}75%{transform:translateX(2px)}}
+.chead{display:flex;align-items:center;gap:8px}
+.cname{font-weight:700;font-size:12.8px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cstate{font-size:11px;color:var(--dim);margin:3px 0 4px 17px;display:flex;gap:6px;align-items:center;white-space:nowrap;min-height:22px}
+.cstate .st{overflow:hidden;text-overflow:ellipsis;flex:1}
+.cstate .sw{margin-left:auto}
+.wheel{font-size:11px;color:var(--accent2);border:1px solid rgba(62,224,255,.35);border-radius:6px;padding:0 5px}
+.cfoot{display:flex;align-items:flex-end;gap:8px;overflow:hidden}
+.rate{font-family:var(--mono);font-size:11px;color:var(--dim);min-width:52px;white-space:nowrap}
+.ctopic{font-family:var(--mono);font-size:10.5px;line-height:1.6;color:var(--dim);margin:0 0 2px 17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left}
+.rate b{color:var(--text);font-size:12.5px}
+canvas.spark{flex:1;height:26px;width:0;min-width:0}
+/* switch */
+.sw{position:relative;width:38px;height:22px;border-radius:999px;background:#2a3142;border:1px solid var(--line2);flex:none;transition:.2s}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#8d97ab;transition:.2s}
+.sw.on{background:linear-gradient(135deg,#1fa874,#3ddc97);border-color:transparent;box-shadow:0 0 12px rgba(61,220,151,.45)}
+.sw.on::after{left:18px;background:#fff}
+.sw.busy::after{animation:spin 0.8s linear infinite;background:conic-gradient(var(--accent2),transparent);}
+.sw.na{opacity:.35}
+@keyframes spin{to{transform:rotate(360deg)}}
+/* side panel */
+.side{position:absolute;top:0;right:0;bottom:0;width:430px;max-width:92vw;border-left:1px solid var(--line2);background:rgba(16,20,29,.97);
+  backdrop-filter:blur(10px);display:flex;flex-direction:column;min-height:0;z-index:15;box-shadow:-20px 0 60px rgba(0,0,0,.45);
+  transform:translateX(105%);transition:transform .28s cubic-bezier(.2,.8,.2,1)}
+.side.open{transform:none}
+.xbtn{margin-left:auto;align-self:center;cursor:pointer;color:var(--dim);padding:4px 8px;border-radius:8px}
+.xbtn:hover{color:var(--text);background:var(--card)}
+.tabs{display:flex;gap:4px;padding:10px 12px 0 12px}
+.tab{padding:8px 12px;border-radius:10px 10px 0 0;color:var(--dim);cursor:pointer;border:1px solid transparent;border-bottom:none}
+.tab.on{color:var(--text);background:var(--panel);border-color:var(--line)}
+.pane{flex:1;overflow:auto;background:var(--panel);border-top:1px solid var(--line);padding:14px}
+h3{margin:0 0 4px 0;font-size:16px}
+.sub{color:var(--dim);margin-bottom:12px;line-height:1.45}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 12px 0}
+.chip{font-family:var(--mono);font-size:11px;padding:3px 8px;border-radius:7px;background:var(--bg2);border:1px solid var(--line);color:var(--dim)}
+.sect{font-size:10.5px;letter-spacing:1.3px;text-transform:uppercase;color:var(--dim2);font-weight:800;margin:14px 0 6px}
+.trow{display:grid;grid-template-columns:14px 1fr 70px;gap:8px;align-items:center;padding:6px 8px;border-radius:9px;background:var(--bg2);margin-bottom:5px}
+.trow .tn{font-family:var(--mono);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trow .tt{font-size:10.5px;color:var(--dim2)}
+.trow .tv{font-family:var(--mono);font-size:11px;text-align:right;color:var(--dim)}
+.bar{height:4px;border-radius:3px;background:#262d3d;margin-top:4px;overflow:hidden}
+.bar i{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,var(--ok2),var(--ok))}
+.bar i.w{background:linear-gradient(90deg,#d8902a,var(--warn))}
+.bar i.b{background:var(--bad)}
+.acts{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 4px}
+.log{font-family:var(--mono);font-size:11px;background:#080a0f;border:1px solid var(--line);border-radius:10px;padding:8px;max-height:260px;overflow:auto;white-space:pre-wrap;color:#b9c3d6;line-height:1.45}
+.txt{font-family:var(--mono);font-size:11px;color:var(--accent2);margin-top:3px}
+/* bridge */
+.gauge{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:10px}
+.kpi{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:10px}
+.kpi .k{font-size:10.5px;color:var(--dim2);text-transform:uppercase;letter-spacing:1px;font-weight:800}
+.kpi .v{font-family:var(--mono);font-size:17px;margin-top:3px;font-weight:700}
+.verdict{border-radius:14px;padding:12px 14px;margin:6px 0 12px;border:1px solid var(--line2);display:flex;gap:12px;align-items:center}
+.verdict .big{font-size:20px;font-weight:800}
+.verdict.good{border-color:rgba(61,220,151,.5);background:rgba(61,220,151,.07)}
+.verdict.tight{border-color:rgba(255,181,71,.55);background:rgba(255,181,71,.07)}
+.verdict.bad{border-color:rgba(255,93,108,.6);background:rgba(255,93,108,.08)}
+.budget{height:12px;border-radius:7px;background:#262d3d;position:relative;overflow:hidden;margin:6px 0 2px}
+.budget i{position:absolute;left:0;top:0;bottom:0;border-radius:7px;transition:width .4s}
+.budget .m{position:absolute;top:-2px;bottom:-2px;width:2px;background:#fff8}
+table.tp{width:100%;border-collapse:collapse;font-size:11.5px}
+table.tp td,table.tp th{padding:5px 6px;border-bottom:1px solid #222a3a;text-align:left}
+table.tp th{color:var(--dim2);font-size:10.5px;text-transform:uppercase;letter-spacing:.8px;position:sticky;top:-14px;background:var(--panel)}
+table.tp td.n{font-family:var(--mono);max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+table.tp td.r{text-align:right;font-family:var(--mono);color:var(--dim)}
+table.tp tr.sel td{background:rgba(111,140,255,.08)}
+input[type=checkbox]{accent-color:#6f8cff}
+.ev{font-family:var(--mono);font-size:11.5px;padding:5px 0;border-bottom:1px solid #222a3a;color:var(--dim)}
+.ev.error{color:#ffb3ba}
+/* modal */
+.scrim{position:fixed;inset:0;background:rgba(5,7,12,.6);backdrop-filter:blur(3px);display:none;place-items:center;z-index:50}
+.scrim.on{display:grid}
+.modal{width:520px;max-width:92vw;background:linear-gradient(180deg,#1a2030,#151a24);border:1px solid var(--line2);border-radius:18px;padding:20px;
+  box-shadow:0 30px 90px rgba(0,0,0,.6)}
+.modal h2{margin:0 0 6px;font-size:18px}
+.warnbox{border:1px solid rgba(255,93,108,.55);background:rgba(255,93,108,.1);color:#ffd2d6;border-radius:12px;padding:10px 12px;margin:10px 0;font-weight:650}
+.okbox{border:1px solid rgba(61,220,151,.45);background:rgba(61,220,151,.08);color:#c9f7e3;border-radius:12px;padding:10px 12px;margin:10px 0}
+.aff{display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid #263047}
+.aff .tn{font-family:var(--mono);font-size:11px;color:var(--dim)}
+.mfoot{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap}
+.toast{position:fixed;right:18px;bottom:18px;padding:10px 14px;border-radius:12px;background:var(--card2);border:1px solid var(--line2);box-shadow:0 10px 30px rgba(0,0,0,.4);z-index:60;opacity:0;transform:translateY(8px);transition:.25s}
+.toast.on{opacity:1;transform:none}
+.legend{position:fixed;left:18px;bottom:14px;display:flex;gap:12px;color:var(--dim);font-size:11px;background:rgba(16,20,29,.85);border:1px solid var(--line);padding:7px 11px;border-radius:999px}
+.legend span{display:flex;gap:5px;align-items:center}
+.conn{position:fixed;left:50%;top:70px;transform:translateX(-50%);padding:8px 14px;border-radius:999px;background:rgba(255,93,108,.15);border:1px solid rgba(255,93,108,.6);color:#ffd2d6;z-index:40;display:none}
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="brand"><img class="logo" src="logo.png" alt="UNICORN Racing"><div><span class="kicker">UNICORN Racing</span>Control Board<small id="boardName">connecting…</small></div></div>
+  <div class="mode" id="modeBadge" style="display:none"></div>
+  <div class="pill drive off" id="drivePill"><img src="logo.png" alt=""><span class="dot bad" id="driveDot"></span><span id="driveText">Drive chain broken</span></div>
+  <div class="pill" title="managed / all modules alive"><span class="dot ok"></span><b id="kRun">–</b> modules up</div>
+  <div class="pill" title="bridge selection bandwidth vs measured link"><span class="dot" id="linkDot"></span><span id="linkText">link –</span></div>
+  <div class="spacer"></div>
+  <div id="linkBtns" style="display:flex;gap:8px"></div>
+  <div id="actionBtns" style="display:flex;gap:8px"></div>
+  <button class="btn" id="panelBtn" title="side panel (Module · Bridge · Events)">☰ Panel</button>
+  <input class="tok" id="tok" type="password" placeholder="token" title="board token (needed for commands)">
+  <div class="pill" id="hostPill" title="board host">–</div>
+</div>
+<img class="watermark" src="logo.png" alt="">
+<div class="conn" id="conn">Lost the board. Reconnecting…</div>
+<div class="main">
+  <div class="graphwrap" id="gw">
+    <div class="graph" id="graph"><svg class="edges" id="edges"></svg></div>
+    <div class="legend">
+      <span><i class="dot ok"></i>running</span><span><i class="dot run"></i>starting</span><span><i class="dot warn"></i>blocked / slow</span>
+      <span><i class="dot bad"></i>failed</span><span><i class="dot ext"></i>external</span><span><i class="dot"></i>stopped</span>
+    </div>
+  </div>
+  <div class="side">
+    <div class="tabs"><div class="tab on" data-t="mod">Module</div><div class="tab" data-t="bridge">Bridge &amp; link</div><div class="tab" data-t="ev">Events</div><div class="xbtn" id="xbtn" title="close (Esc)">✕</div></div>
+    <div class="pane" id="pane"></div>
+  </div>
+</div>
+<div class="scrim" id="scrim"><div class="modal" id="modal"></div></div>
+<div class="toast" id="toast"></div>
+<script>
+"use strict";
+const $=s=>document.querySelector(s);
+let S=null, sel=null, tab="mod", highlight={doomed:new Set(),needed:new Set()}, link={rtt:null,mbps:null,at:0,busy:false};
+let layoutKey="", pos={}, logTimer=null, logLines=[];
+let CW=162, GX=46; const CH=112, GY=26, TOP=34, LEFT=14;
+const HEALTH={running:["ok","running"],starting:["run","starting"],blocked:["warn","blocked"],degraded:["warn","slow"],
+  failed:["bad","failed"],stopped:["","stopped"],external:["ext","external"],offline:["","offline"],stopping:["run","stopping"]};
+const fmtB=b=>b>=1e6?(b/1e6).toFixed(2)+" MB/s":b>=1e3?(b/1e3).toFixed(1)+" kB/s":b.toFixed(0)+" B/s";
+const fmtBits=bps=>{const m=bps*8/1e6;return m>=100?m.toFixed(0)+" Mbit/s":m>=1?m.toFixed(1)+" Mbit/s":(m*1000).toFixed(0)+" kbit/s"};
+const setCls=(el,c)=>{ if(el&&el.className!==c) el.className=c };
+const setTxt=(el,t)=>{ if(el&&el.textContent!==t) el.textContent=t };
+const setHtml=(el,h)=>{ if(el&&el._h!==h){ el.innerHTML=h; el._h=h } };
+const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function toast(t,bad){const e=$("#toast");e.textContent=t;e.style.borderColor=bad?"rgba(255,93,108,.6)":"";e.classList.add("on");clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove("on"),3200)}
+function tok(){return $("#tok").value||localStorage.getItem("cb_token")||""}
+$("#tok").value=localStorage.getItem("cb_token")||"";
+$("#tok").addEventListener("change",e=>localStorage.setItem("cb_token",e.target.value));
+
+/* ---------- live state ---------- */
+function connect(){
+  if(new URLSearchParams(location.search).has("poll")){   // for proxies without server-sent events
+    const tick=()=>fetch("api/state",{cache:"no-store"}).then(r=>r.json()).then(j=>{$("#conn").style.display="none";S=j;render()})
+      .catch(()=>{$("#conn").style.display="block"}).finally(()=>setTimeout(tick,500)); tick(); return; }
+  const es=new EventSource("api/stream");
+  es.onmessage=ev=>{ $("#conn").style.display="none"; S=JSON.parse(ev.data); render(); };
+  es.onerror=()=>{ $("#conn").style.display="block"; es.close(); setTimeout(connect,1500); };
+}
+connect();
+
+/* ---------- layout ---------- */
+function computeLayout(){
+  const layers=S.layers.filter(l=>!l.aside&&S.modules.some(m=>m.layer===l.id));
+  const asideIds=new Set(S.layers.filter(l=>l.aside).map(l=>l.id));
+  const key=layers.map(l=>l.id).join()+"|"+S.modules.map(m=>m.id).join();
+  if(key===layoutKey) return; layoutKey=key; pos={};
+  // Fit every layer column in the window when possible.
+  const per=($("#gw").clientWidth-2*LEFT-24)/layers.length;
+  CW=Math.round(Math.max(150,Math.min(236,per-96))); GX=Math.round(Math.max(34,per-CW));
+  document.documentElement.style.setProperty("--cw",CW+"px");
+  const ups={}; S.edges.forEach(e=>{(ups[e.to]=ups[e.to]||[]).push(e.from)});
+  // Dependency depth (longest chain from a source), to order modules inside a column.
+  const depth={}; S.modules.forEach(m=>depth[m.id]=0);
+  for(let it=0;it<S.modules.length;it++) S.edges.forEach(e=>{ if(depth[e.to]<=depth[e.from] && depth[e.from]<S.modules.length) depth[e.to]=depth[e.from]+1; });
+  const tallest=Math.max(...layers.map(l=>S.modules.filter(m=>m.layer===l.id).length));
+  const H=Math.max($("#gw").clientHeight-90, tallest*(CH+GY)+80);
+  layers.forEach((l,i)=>{
+    let ms=S.modules.filter(m=>m.layer===l.id);
+    // order by the mean y of upstream modules (fewer crossings)
+    ms=ms.map((m,k)=>{const u=(ups[m.id]||[]).filter(x=>pos[x]);const b=u.length?u.reduce((a,x)=>a+pos[x].y,0)/u.length:k*10;return {m,b,k}}).sort((a,b)=>depth[a.m.id]-depth[b.m.id]||a.b-b.b||a.k-b.k).map(o=>o.m);
+    const total=ms.length*CH+(ms.length-1)*GY; const y0=TOP+Math.max(0,(H*0.42-total/2));
+    ms.forEach((m,k)=>{pos[m.id]={x:LEFT+i*(CW+GX)+12,y:y0+k*(CH+GY),col:i}});
+  });
+  const g=$("#graph"); g.querySelectorAll(".card,.lane,.root,.asidelbl").forEach(n=>n.remove());
+  const mode=(S.mode||"").toUpperCase();
+  layers.forEach((l,i)=>{const d=document.createElement("div");d.className="lane";d.style.left=(LEFT+i*(CW+GX))+"px";
+    d.innerHTML=`<span>${i+1} · ${esc(l.name)}${i===0&&mode?` · <b style="color:${mode==="REAL"?"#ff8a95":"#9fd0ff"}">${mode}</b>`:""}</span>`;g.appendChild(d)});
+  // Aside modules (tools): a row under the columns, no arrows.
+  const colMax=Math.max(...Object.values(pos).map(p=>p.y+CH),TOP+CH);
+  const aside=S.modules.filter(m=>asideIds.has(m.layer));
+  if(aside.length){ const lb=document.createElement("div");lb.className="asidelbl";lb.style.left=(LEFT+12)+"px";lb.style.top=(colMax+70)+"px";
+    lb.textContent=S.layers.filter(l=>l.aside).map(l=>l.name).join(" · ");g.appendChild(lb);
+    aside.forEach((m,k)=>{pos[m.id]={x:LEFT+12+k*(CW+24),y:colMax+90,col:-1,aside:true}}); }
+  S.modules.forEach(m=>{
+    const c=document.createElement("div");c.className="card";c.id="c-"+m.id;c.style.left=pos[m.id].x+"px";c.style.top=pos[m.id].y+"px";
+    c.innerHTML=`<div class="chead"><span class="dot"></span><span class="cname"></span></div>
+      <div class="cstate"><span class="st"></span><div class="sw"></div></div><div class="ctopic"></div><div class="cfoot"><div class="rate"></div><canvas class="spark" width="200" height="52"></canvas></div>`;
+    c.addEventListener("click",ev=>{ if(ev.target.classList.contains("sw")) return; select(m.id) });
+    c.querySelector(".sw").addEventListener("click",ev=>{ev.stopPropagation();toggle(m.id)});
+    g.appendChild(c);
+  });
+  const maxY=Math.max(...Object.values(pos).map(p=>p.y+CH));
+  g.style.width=(LEFT+layers.length*(CW+GX)+20)+"px"; g.style.height=(maxY+60)+"px";
+  gutterY=colMax+22;
+}
+let gutterY=0;
+
+/* ---------- render ---------- */
+let deepDone=false;
+function deepLink(){   // #module=ID&tab=bridge|ev&ask=stop|start  (links from pitwall, docs)
+  deepDone=true; const h=new URLSearchParams(location.hash.slice(1));
+  if(h.get("module")) select(h.get("module"));
+  if(h.get("tab")){ tab=h.get("tab"); openSide(true); document.querySelectorAll(".tab").forEach(x=>x.classList.toggle("on",x.dataset.t===tab)); }
+  if(h.get("module")&&h.get("ask")==="stop") askStop(h.get("module"));
+  if(h.get("module")&&h.get("ask")==="start") askStart(h.get("module"));
+}
+function render(){
+  if(!S) return;
+  computeLayout();
+  if(!deepDone){ deepLink(); }
+  setTxt($("#boardName"),S.board);
+  const mb=$("#modeBadge"); if(S.mode){ mb.style.display=""; setCls(mb,"mode "+(S.mode==="real"?"real":"sim")); setTxt(mb,S.mode.toUpperCase()); mb.title=S.mode==="real"?"REAL CAR: commands move the car":"simulation"; } setTxt($("#hostPill"),(S.host||"board")+" · up "+Math.floor(S.uptime_s/60)+" min");
+  $("#tok").style.display=S.token_required?"":"none";
+  const managed=S.modules.filter(m=>m.managed), up=S.modules.filter(m=>["running","starting","external"].includes(m.health));
+  setTxt($("#kRun"),up.length+" / "+S.modules.length);
+  const dp=$("#drivePill");
+  setCls($("#driveDot"),"dot "+(S.motion.live?"ok":"bad"));
+  const gate=S.modules.find(m=>m.id===S.motion.module), gtxt=gate&&gate.provides.find(t=>t.text)?.text;
+  const danger=!S.motion.live&&S.motion.commands_flowing&&!S.motion.holding;
+  setCls(dp,"pill drive "+(S.motion.live?"on":"off")+(danger?" danger":""));
+  dp.title=S.motion.live?"every module on the command path runs with all its inputs":("broken at: "+(S.motion.broken||[]).join(", "));
+  setTxt($("#driveText"),S.motion.live?("Drive chain OK"+(gtxt?" · "+gtxt:""))
+    :(danger?`Drive chain broken at ${(S.motion.broken||[])[0]||"?"} · commands still flowing`
+      :(S.motion.holding?`Drive chain broken · ${(S.motion.broken||[]).slice(-1)[0]||"gate"} holding the car stopped`:"Drive chain broken · no commands")));
+  // links (other tools, e.g. the Pitwall viewer)
+  const lb=$("#linkBtns"); if(lb.childElementCount!==(S.links||[]).length){lb.innerHTML="";(S.links||[]).forEach(l=>{const b=document.createElement("button");b.className="btn link";b.innerHTML=`<img src="logo.png" alt="">Open ${esc(l.name)} ↗`;b.title=l.url;b.onclick=()=>openLink(l);lb.appendChild(b)})}
+  // actions
+  const ab=$("#actionBtns"); if(ab.childElementCount!==(S.actions||[]).length){ab.innerHTML="";(S.actions||[]).forEach(a=>{const b=document.createElement("button");b.className="btn primary";b.textContent="▶ "+a.name;b.title=a.description||"";b.onclick=()=>doAction(a.id,a.name);ab.appendChild(b)})}
+  S.modules.forEach(m=>{
+    const c=$("#c-"+m.id); if(!c) return; const [dc,label]=HEALTH[m.health]||["",m.health];
+    setCls(c,"card h-"+m.health+(sel===m.id?" sel":"")+(highlight.doomed.has(m.id)?" doomed":"")+(highlight.needed.has(m.id)?" needed":""));
+    setCls(c.querySelector(".dot"),"dot "+dc);
+    setTxt(c.querySelector(".cname"),m.name);
+    const extra=m.pending?` · ${m.pending.replace("_queued"," (queued)")}…`:"";
+    setHtml(c.querySelector(".st"),esc(label+extra)+(m.drives_car?' <span class="wheel" title="upstream of the drive command">drive</span>':""));
+    const sw=c.querySelector(".sw"); const on=["running","starting","degraded","blocked"].includes(m.health)&&m.managed;
+    setCls(sw,"sw"+(on?" on":"")+(m.pending?" busy":"")+(!m.managed||!S.commands?" na":""));
+    sw.title=!m.managed?"external: start/stop where it runs":(!S.commands?"read-only board":(on?"stop":"start"));
+    const main=m.provides.find(t=>t.expected_hz>0)||m.provides[0];
+    setHtml(c.querySelector(".rate"),main?`<b>${main.hz.toFixed(main.hz<10?1:0)}</b> Hz`:"<span style='color:var(--dim2)'>–</span>");
+    const ct=c.querySelector(".ctopic"); setTxt(ct,main?"\u200e"+main.topic+(m.provides.length>1?`  +${m.provides.length-1}`:"")+"\u200e":"no topics"); ct.title=m.provides.map(t=>t.topic).join("\n");
+    spark(c.querySelector("canvas"), main?main.history:[], main?main.expected_hz:0, dc);
+  });
+  drawEdges();
+  if(tab==="mod") renderModule(); else if(tab==="bridge") renderBridge(); else renderEvents();
+}
+const fmtUp=s=>s<60?Math.floor(s)+" s":s<3600?Math.floor(s/60)+" min":(s/3600).toFixed(1)+" h";
+const short=t=>t.length>17?"…"+t.slice(-16):t;
+
+function spark(cv,h,exp,cls){
+  const ctx=cv.getContext("2d"),W=cv.width,H=cv.height; ctx.clearRect(0,0,W,H); if(!h||h.length<2) return;
+  const mx=Math.max(exp*1.25||0,...h,1);
+  const col=cls==="ok"?"61,220,151":cls==="warn"?"255,181,71":cls==="bad"?"255,93,108":cls==="ext"?"180,140,255":"111,140,255";
+  if(exp>0){ctx.strokeStyle="rgba(255,255,255,.12)";ctx.setLineDash([4,4]);ctx.beginPath();const y=H-exp/mx*(H-4)-2;ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();ctx.setLineDash([])}
+  const n=h.length, px=i=>i/(Math.max(n,30)-1)*W+(W-(n-1)/(Math.max(n,30)-1)*W);
+  const g=ctx.createLinearGradient(0,0,0,H); g.addColorStop(0,`rgba(${col},.35)`); g.addColorStop(1,`rgba(${col},0)`);
+  ctx.beginPath(); h.forEach((v,i)=>{const x=px(i),y=H-v/mx*(H-4)-2; i?ctx.lineTo(x,y):ctx.moveTo(x,y)});
+  ctx.strokeStyle=`rgb(${col})`; ctx.lineWidth=2.2; ctx.stroke();
+  ctx.lineTo(px(n-1),H); ctx.lineTo(px(0),H); ctx.closePath(); ctx.fillStyle=g; ctx.fill();
+}
+
+function drawEdges(){
+  const svg=$("#edges"); const pairs={};
+  S.edges.forEach(e=>{const k=e.from+">"+e.to;(pairs[k]=pairs[k]||{from:e.from,to:e.to,topics:[],live:true,hz:0}); pairs[k].topics.push(e.topic); pairs[k].live=pairs[k].live&&e.live; pairs[k].hz=Math.max(pairs[k].hz,e.hz)});
+  let html=`<defs><linearGradient id="gl" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#3ee0ff"/><stop offset="1" stop-color="#3ddc97"/></linearGradient>
+    <filter id="glow"><feGaussianBlur stdDeviation="2.4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3ddc97"/></marker>
+    <marker id="ahd" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#ff5d6c"/></marker>
+    <marker id="ahg" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3a4458"/></marker></defs>`;
+  const byId=Object.fromEntries(S.modules.map(m=>[m.id,m]));
+  const outK={}, inK={}; let gk=0;
+  const list=Object.values(pairs).sort((p,q)=>(pos[p.from]?.col??0)-(pos[q.from]?.col??0)||(pos[p.from]?.y??0)-(pos[q.from]?.y??0));
+  list.forEach(p=>{ outK[p.from]=(outK[p.from]||0)+1; inK[p.to]=(inK[p.to]||0)+1; });
+  const oi={}, ii={};
+  list.forEach(p=>{
+    const a=pos[p.from], b=pos[p.to]; if(!a||!b||a.aside||b.aside) return;
+    const mb=byId[p.to];
+    const active=mb&&["running","starting","degraded","blocked","external"].includes(mb.health);
+    // spread several edges over the card side
+    const so=(oi[p.from]=(oi[p.from]||0)+1), si=(ii[p.to]=(ii[p.to]||0)+1);
+    const y1=a.y+CH*(so/(outK[p.from]+1)), y2=b.y+CH*(si/(inK[p.to]+1));
+    let x1=a.x+CW, x2=b.x-3, d;
+    if(b.col===a.col){ x1=a.x+CW; x2=b.x+CW+3; const bx=a.x+CW+30; d=`M${x1},${a.y+CH/2} C${bx},${a.y+CH/2} ${bx},${b.y+CH/2} ${x2},${b.y+CH/2}`; }
+    else if(b.col<a.col){ // feedback edge: below the cards
+      const k=++gk, gy=gutterY+k*8; x1=a.x+CW/2; x2=b.x+CW/2;
+      d=`M${x1},${a.y+CH} V${gy-8} Q${x1},${gy} ${x1-8},${gy} H${x2+8} Q${x2},${gy} ${x2},${gy-8} V${b.y+CH+3}`; }
+    else if(b.col-a.col>1){
+      // long edge: out to the right gap, down/up to a free row between the cards, across, in from the left
+      const between=S.modules.filter(m=>pos[m.id]&&pos[m.id].col>a.col&&pos[m.id].col<b.col);
+      const k=++gk;
+      const gx1=a.x+CW+10+(k%4)*5, gx2=b.x-12-(k%4)*5;
+      const blocked=yy=>between.some(m=>yy>pos[m.id].y-8&&yy<pos[m.id].y+CH+8);
+      let gy=(y1+y2)/2;
+      if(blocked(gy)){ const tops=between.map(m=>pos[m.id].y), bots=between.map(m=>pos[m.id].y+CH);
+        const above=Math.min(...tops)-14-(k%5)*6, below=Math.max(...bots)+14+(k%5)*6;
+        gy=Math.abs(above-gy)<Math.abs(below-gy)?above:below; }
+      const r=8, s1=gy>y1?1:-1, s2=y2>gy?1:-1;
+      d=`M${x1},${y1} H${gx1-r} Q${gx1},${y1} ${gx1},${y1+s1*r} V${gy-s1*r} Q${gx1},${gy} ${gx1+r},${gy} H${gx2-r} Q${gx2},${gy} ${gx2},${gy+s2*r} V${y2-s2*r} Q${gx2},${y2} ${gx2+r},${y2} H${x2}`;
+    }
+    else { const dx=(x2-x1)/2; d=`M${x1},${y1} C${x1+dx},${y1} ${x2-dx},${y2} ${x2},${y2}`; }
+    const doom=highlight.doomed.has(p.to)||highlight.doomed.has(p.from);
+    const cls=doom?"#ff5d6c":p.live?"url(#gl)":(active?"#ff5d6c":"#3a4458");
+    const mk=doom||(!p.live&&active)?"ahd":p.live?"ah":"ahg";
+    const dash=p.live?"6 9":(active?"3 6":"2 7");
+    // quantized, so the SVG (and its running animations) is rebuilt only when something changes
+    const speed=p.live?Math.round(Math.max(0.4,Math.min(2.4,18/Math.max(p.hz,6)))*4)/4:0;
+    html+=`<path d="${d}" fill="none" stroke="${p.live?"rgba(62,224,255,.10)":"transparent"}" stroke-width="7"/>`;
+    html+=`<path d="${d}" fill="none" stroke="${cls}" stroke-width="${p.live?2.2:1.6}" stroke-dasharray="${dash}" marker-end="url(#${mk})" ${p.live?'filter="url(#glow)"':''} opacity="${p.live||active?1:.55}">`+
+      (p.live?`<animate attributeName="stroke-dashoffset" from="30" to="0" dur="${speed.toFixed(2)}s" repeatCount="indefinite"/>`:"")+
+      `<title>${esc(p.topics.join(", "))}${p.live?"":" · no data"}</title></path>`;
+  });
+  if(svg._h!==html){ svg.innerHTML=html; svg._h=html } svg.setAttribute("width",$("#graph").style.width); svg.setAttribute("height",$("#graph").style.height);
+}
+
+/* ---------- side panel ---------- */
+document.querySelectorAll(".tab").forEach(t=>t.onclick=()=>{document.querySelectorAll(".tab").forEach(x=>x.classList.remove("on"));t.classList.add("on");tab=t.dataset.t;if(tab==="mod")fetchLog();render()});
+function openSide(on){ $(".side").classList.toggle("open",on!==false) }
+$("#panelBtn").onclick=()=>openSide(!$(".side").classList.contains("open"));
+$("#xbtn").onclick=()=>openSide(false);
+function select(id){ sel=id; tab="mod"; openSide(true); document.querySelectorAll(".tab").forEach(x=>x.classList.toggle("on",x.dataset.t==="mod")); logLines=[]; fetchLog(); render(); }
+function fetchLog(){ clearTimeout(logTimer); if(!sel||tab!=="mod") return; fetch("api/log/"+sel+"?n=160").then(r=>r.json()).then(j=>{logLines=j.lines||[]; const L=$("#log"); if(L){const atEnd=L.scrollTop+L.clientHeight>=L.scrollHeight-20; L.textContent=logLines.join("\n")||"(output of the processes the board started shows here)"; if(atEnd) L.scrollTop=L.scrollHeight}}).catch(()=>{}); logTimer=setTimeout(fetchLog,1500)}
+function trow(t,req){
+  const h=t.health; const dc={live:"ok",ok:"ok",slow:"warn",stale:"bad",never:""}[h]||"";
+  const pct=t.expected_hz>0?Math.min(100,t.hz/t.expected_hz*100):(h==="ok"||h==="live"?100:0);
+  const bc=h==="slow"?"w":(h==="stale"||h==="never")?"b":"";
+  const right=t.expected_hz>0?`${t.hz.toFixed(1)}<br><span style="color:var(--dim2)">/ ${t.expected_hz} Hz</span>`:(h==="ok"?"seen":(h==="never"?"never":t.hz.toFixed(1)+" Hz"));
+  const prov=req&&t.provider?` ← ${esc(nameOf(t.provider))}`:(req?" ← no provider":"");
+  return `<div class="trow"><span class="dot ${dc}"></span><div><div class="tn" title="${esc(t.topic)}">${esc(t.topic)}</div><div class="tt">${esc((t.type||"").split("/").pop())}${prov} · ${fmtB(t.bps)}</div>
+    <div class="bar"><i class="${bc}" style="width:${pct}%"></i></div>${t.text?`<div class="txt">“${esc(t.text)}”</div>`:""}</div><div class="tv">${right}</div></div>`;
+}
+const nameOf=id=>(S.modules.find(m=>m.id===id)||{}).name||id;
+function renderModule(){
+  const P=$("#pane"); const m=S.modules.find(x=>x.id===sel);
+  if(!m){ P.innerHTML=`<h3>Select a module</h3><div class="sub">Click a card to see its topics, nodes and log here. The switch on a card starts and stops the module;
+    before stopping, the board shows which running modules depend on it.</div>
+    <div class="sect">Rules</div><div class="sub">A module declares only <b>provides</b> (topics it publishes) and <b>requires</b> (topics it cannot run without).
+    Every arrow and warning is computed from those two lists. <span class="wheel">drive</span> marks modules on the car's command path:
+    if one stops, the drive gate stops the car.</div>`; return; }
+  const [dc,label]=HEALTH[m.health]||["",m.health];
+  const keepLog=$("#log")?.textContent;
+  P.innerHTML=`<h3><span class="dot ${dc}" style="display:inline-block;margin-right:8px"></span>${esc(m.name)}</h3>
+    <div class="sub">${esc(m.description||"")}</div>
+    <div class="chips"><span class="chip">${esc(label)}</span>${m.proc.pid?`<span class="chip">pid ${m.proc.pid}</span>`:""}${m.proc.uptime_s?`<span class="chip">up ${fmtUp(m.proc.uptime_s)}</span>`:""}
+      ${m.proc.exit_code!=null?`<span class="chip">exit ${m.proc.exit_code}</span>`:""}${m.proc.restarts?`<span class="chip">restarts ${m.proc.restarts}</span>`:""}${m.proc.adopted?'<span class="chip" title="started by an earlier board; this board took it over">adopted</span>':""}${m.drives_car?'<span class="chip" style="color:var(--accent2)">drive path</span>':""}${!m.managed?'<span class="chip" style="color:var(--ext)">external</span>':""}</div>
+    <div class="acts">${m.managed?`<button class="btn primary" ${!S.commands?"disabled":""} onclick="askStart('${m.id}')">Start</button>
+      <button class="btn danger" ${!S.commands?"disabled":""} onclick="askStop('${m.id}')">Stop</button>
+      <button class="btn" ${!S.commands?"disabled":""} onclick="send('${m.id}','restart',{})">Restart</button>`:`<span class="sub">External module: start and stop it where it runs. The board only watches its topics.</span>`}</div>
+    <div class="sect">Nodes</div><div class="chips">${(m.nodes||[]).map(n=>`<span class="chip">${esc(n)}</span>`).join("")||'<span class="sub">–</span>'}</div>
+    <div class="sect">Provides</div>${m.provides.map(t=>trow(t,false)).join("")||'<div class="sub">–</div>'}
+    <div class="sect">Requires</div>${m.requires.map(t=>trow(t,true)).join("")||'<div class="sub">–</div>'}
+    ${m.managed?`<div class="sect">Log</div><div class="log" id="log"></div>`:""}`;
+  const L=$("#log"); if(L){L.textContent=logLines.join("\n")||keepLog||"…"; L.scrollTop=L.scrollHeight}
+}
+
+/* ---------- commands ---------- */
+async function post(url,body){const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({token:tok(),...body})});let j={};try{j=await r.json()}catch(e){};if(!r.ok||j.ok===false) throw new Error(j.error||r.statusText);return j}
+async function send(id,op,opt){ try{ await post(`api/module/${id}/${op}`,opt); toast(`${nameOf(id)}: ${op}`); }catch(e){ toast(e.message,true) } closeModal(); }
+async function doAction(id,name){ try{ await post(`api/action/${id}`,{}); toast(name+" ✓"); }catch(e){ toast(e.message,true) } }
+function toggle(id){ const m=S.modules.find(x=>x.id===id); if(!m.managed||!S.commands||m.pending) return; if(["running","starting","degraded","blocked"].includes(m.health)) askStop(id); else askStart(id); }
+async function askStop(id){
+  const imp=await (await fetch(`api/impact?op=stop&id=${id}`)).json();
+  highlight.doomed=new Set(imp.affected.map(a=>a.id)); render();
+  const aff=imp.affected.map(a=>`<div class="aff"><span class="dot bad" style="margin-top:4px"></span><div><b>${esc(a.name)}</b><div class="tn">loses ${esc(a.topics.join(", "))}</div></div></div>`).join("");
+  openModal(`<h2>Stop ${esc(imp.name)}?</h2>
+    ${imp.stops_car?`<div class="warnbox">⚠ This breaks the car\'s command path. The drive gate will stop the car (${esc(imp.motion_topic||"")}).</div>`:""}
+    ${imp.affected.length?`<div class="sub">These running modules lose an input. They may keep publishing from stale data, which is worse than stopping:</div>${aff}`:`<div class="okbox">No running module depends on it.</div>`}
+    <div class="mfoot"><button class="btn ghost" onclick="closeModal()">Cancel</button>
+      ${imp.cascade.length?`<button class="btn" onclick="send('${id}','stop',{cascade:true})">Stop with downstream (${imp.cascade.length})</button>`:""}
+      <button class="btn danger" onclick="send('${id}','stop',{})">Stop only this</button></div>`);
+}
+async function askStart(id){
+  const imp=await (await fetch(`api/impact?op=start&id=${id}`)).json();
+  highlight.needed=new Set(imp.chain.map(c=>c.id)); render();
+  if(!imp.missing.length){ send(id,"start",{}); highlight.needed.clear(); return; }
+  const miss=imp.missing.map(t=>`<div class="aff"><span class="dot warn" style="margin-top:4px"></span><div><b class="tn" style="color:var(--text)">${esc(t.topic)}</b><div class="tn">${t.provider?"from "+esc(t.provider_name)+" (not running)":"no module in the manifest provides it"}</div></div></div>`).join("");
+  openModal(`<h2>Start ${esc(imp.name)}?</h2><div class="sub">Some inputs are missing. Started alone, it waits as <b>blocked</b> until they arrive.</div>${miss}
+    <div class="mfoot"><button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn" onclick="send('${id}','start',{})">Start only this</button>
+    ${imp.chain.length?`<button class="btn primary" onclick="send('${id}','start',{with_deps:true})">Start with inputs (${imp.chain.map(c=>esc(c.name)).join(" → ")} → ${esc(imp.name)})</button>`:""}</div>`);
+}
+function openModal(h){ $("#modal").innerHTML=h; $("#scrim").classList.add("on") }
+function closeModal(){ $("#scrim").classList.remove("on"); highlight={doomed:new Set(),needed:new Set()}; render() }
+$("#scrim").addEventListener("click",e=>{ if(e.target.id==="scrim") closeModal() });
+document.addEventListener("keydown",e=>{ if(e.key!=="Escape") return; if($("#scrim").classList.contains("on")) closeModal(); else openSide(false) });
+
+/* ---------- links to other tools ---------- */
+const sub=(t)=>String(t||"").replaceAll("${host}",location.hostname||"localhost");
+const isUp=m=>m&&["running","starting","external"].includes(m.health);
+async function openLink(l){
+  const url=sub(l.url), cmd=sub(l.command);
+  const body=(state)=>`<h2><img src="logo.png" alt="" style="height:18px;vertical-align:-3px;margin-right:8px">Open ${esc(l.name)}</h2>${state}
+    ${cmd?`<div class="sub" style="margin-top:12px">Nothing opened? Run this on this computer:</div><div class="cmdbox"><code>${esc(cmd)}</code><button class="btn" onclick="navigator.clipboard&&navigator.clipboard.writeText('${esc(cmd)}');toast('copied')">Copy</button></div>`:""}
+    ${l.setup?`<div class="sub" style="font-size:11.5px">To open it with one click next time: <code>${esc(l.setup)}</code></div>`:""}
+    <div class="mfoot"><button class="btn ghost" onclick="closeModal()">Close</button><a class="btn primary" href="${esc(url)}" style="text-decoration:none">Open ${esc(l.name)} ↗</a></div>`;
+  const m=l.module&&S.modules.find(x=>x.id===l.module);
+  if(m&&!isUp(m)){
+    if(!S.commands){ openModal(body(`<div class="warnbox">${esc(m.name)} is not running, and this board is read-only.</div>`)); return; }
+    openModal(body(`<div class="okbox"><span class="spin"></span>Starting ${esc(m.name)} (with its inputs)…</div>`));
+    try{ await post(`api/module/${m.id}/start`,{with_deps:true}); }catch(e){ openModal(body(`<div class="warnbox">${esc(e.message)}</div>`)); return; }
+    const t0=Date.now(); while(Date.now()-t0<25000){ await new Promise(r=>setTimeout(r,500)); if(isUp(S.modules.find(x=>x.id===m.id))) break; }
+    if(!isUp(S.modules.find(x=>x.id===m.id))){ openModal(body(`<div class="warnbox">${esc(m.name)} did not come up. See its log.</div>`)); return; }
+  }
+  openModal(body(`<div class="okbox">${m?esc(m.name)+" is running. ":""}Opening <code>${esc(url)}</code>…</div>`));
+  location.href=url;
+}
+
+/* ---------- bridge & link ---------- */
+async function measureLink(){
+  if(link.busy) return; link.busy=true;
+  try{
+    const r=[]; for(let i=0;i<6;i++){const t=performance.now(); await fetch("api/ping",{cache:"no-store"}); r.push(performance.now()-t)}
+    r.sort((a,b)=>a-b); link.rtt=r[Math.floor(r.length/2)]; link.jitter=r[r.length-1]-r[0];
+    const kb=1024, t=performance.now(); const buf=await (await fetch("api/probe?kb="+kb,{cache:"no-store"})).arrayBuffer();
+    const dt=(performance.now()-t)/1000; link.mbps=buf.byteLength*8/1e6/Math.max(dt-link.rtt/1000,0.001); link.at=Date.now();
+  }catch(e){} link.busy=false; render();
+}
+setTimeout(measureLink,600); setInterval(measureLink,30000);
+function verdict(){
+  if(!S||link.mbps==null) return {cls:"",txt:"measuring…",need:0,cap:0};
+  const need=S.bridge.bps*8/1e6*1.15; const cap=link.mbps;
+  let cls,txt,why;
+  if(need<=0){cls="good";txt="nothing selected";why="Tick the topics you want to see remotely."}
+  else if(need<0.5*cap && link.rtt<60){cls="good";txt="comfortable";why=`${(cap/need).toFixed(1)}× headroom on this link`}
+  else if(need<0.8*cap && link.rtt<150){cls="tight";txt="tight";why="Frames will queue when the WiFi dips. Drop heavy topics (point clouds, images, maps)."}
+  else {cls="bad";txt="too much";why="This selection cannot stream in real time over this link."}
+  return {cls,txt,why,need,cap};
+}
+function renderBridge(){
+  const P=$("#pane"); const v=verdict();
+  const ts=[...S.topics].sort((a,b)=>b.bps-a.bps);
+  const capBar=v.cap?Math.min(100,v.need/v.cap*100):0;
+  const col=v.cls==="good"?"linear-gradient(90deg,#1fa874,#3ddc97)":v.cls==="tight"?"linear-gradient(90deg,#d8902a,#ffb547)":"linear-gradient(90deg,#c43d4b,#ff5d6c)";
+  const scroll=P.scrollTop;
+  P.innerHTML=`<h3>Bridge &amp; link</h3><div class="sub">Tick the topics to send to a remote viewer (laptop, pitwall). The board adds up their bandwidth and checks it against the link between this browser and the board, measured from here every 30 s.</div>
+    <div class="gauge"><div class="kpi"><div class="k">RTT</div><div class="v">${link.rtt!=null?link.rtt.toFixed(1)+" ms":"–"}</div></div>
+      <div class="kpi"><div class="k">Throughput</div><div class="v">${link.mbps!=null?(link.mbps>=1000?(link.mbps/1000).toFixed(1)+" Gb":link.mbps.toFixed(0)+" Mb")+"/s":"–"}</div></div>
+      <div class="kpi"><div class="k">Selected</div><div class="v">${fmtBits(S.bridge.bps)}</div></div></div>
+    <div class="verdict ${v.cls}"><div class="big">${v.txt}</div><div class="sub" style="margin:0">${v.why||""}</div></div>
+    <div class="budget"><i style="width:${capBar}%;background:${col}"></i><div class="m" style="left:50%" title="50%"></div><div class="m" style="left:80%" title="80%"></div></div>
+    <div class="sub" style="font-size:11px">need ${v.need.toFixed(2)} Mbit/s (incl. 15% transport overhead) / link ${v.cap?v.cap.toFixed(0):"–"} Mbit/s · ticks at 50% and 80%</div>
+    <div class="acts"><button class="btn" onclick="measureLink()">${link.busy?"measuring…":"Measure link"}</button>
+      <button class="btn ghost" onclick="pickPreset('light')">Light set</button><button class="btn ghost" onclick="pickPreset('none')">Clear</button></div>
+    <table class="tp"><thead><tr><th></th><th>topic</th><th style="text-align:right">Hz</th><th style="text-align:right">size</th><th style="text-align:right">bandwidth</th></tr></thead><tbody>
+    ${ts.map(t=>`<tr class="${t.selected?"sel":""}"><td><input type="checkbox" ${t.selected?"checked":""} onchange="pickTopic('${esc(t.name)}',this.checked)"></td>
+      <td class="n" title="${esc(t.name)} · ${esc(t.type)}">${esc(t.name)}<div class="tt" style="color:var(--dim2);font-size:10px">${esc((t.type||"").split("/").pop())}${t.provider?" · "+esc(nameOf(t.provider)):""}</div></td>
+      <td class="r">${t.hz.toFixed(1)}</td><td class="r">${t.msg_bytes>=1024?(t.msg_bytes/1024).toFixed(1)+" kB":t.msg_bytes.toFixed(0)+" B"}</td><td class="r">${fmtB(t.bps)}</td></tr>`).join("")}
+    </tbody></table>`;
+  P.scrollTop=scroll;
+  setCls($("#linkDot"),"dot "+({good:"ok",tight:"warn",bad:"bad"}[v.cls]||""));
+}
+async function pickTopic(name,on){ const s=new Set(S.bridge.selected); on?s.add(name):s.delete(name); await post("api/bridge",{topics:[...s]}).catch(e=>toast(e.message,true)); }
+async function pickPreset(p){ let s=[]; if(p==="light") s=S.topics.filter(t=>t.msg_bytes<4096&&t.hz>0).map(t=>t.name); await post("api/bridge",{topics:s}).catch(e=>toast(e.message,true)); }
+function renderEvents(){ $("#pane").innerHTML=`<h3>Events</h3><div class="sub">What the board did, and errors.</div>`+[...(S.events||[])].reverse().map(e=>`<div class="ev ${e.level}">${fmtUp(e.t)} · ${esc(e.text)}</div>`).join("") }
+setInterval(()=>{ if(!S) return; const v=verdict(); setHtml($("#linkText"),link.rtt!=null?`link <b>${v.txt}</b> · ${link.rtt.toFixed(0)} ms`:"link –"); setCls($("#linkDot"),"dot "+({good:"ok",tight:"warn",bad:"bad"}[v.cls]||"")) },1000);
+window.addEventListener("resize",()=>{layoutKey="";render()});
+</script>
+</body>
+</html>

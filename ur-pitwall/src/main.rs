@@ -14,6 +14,8 @@
 //! the adapter is logged at start and shown in the header. See docs/PITWALL.md.
 
 mod app;
+mod board;
+mod discover;
 mod cards;
 mod map;
 mod plots;
@@ -27,7 +29,9 @@ use store::Store;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: ur-pitwall --connect HOST[:PORT] [--token T] [--record F.urtel] [--follow]\n\
+        "usage: ur-pitwall --connect HOST[:PORT]|auto|CAR [--token T] [--record F.urtel] [--follow]\n\
+         \x20      ur-pitwall discover [SECONDS]      (cars on the network, from their Control Board beacon)\n\
+         \x20        [--board HOST[:PORT]] [--board-token T] [--board-view] [--no-board]   (Control Board tab; default HOST:7600)\n\
          \x20      ur-pitwall [--replay] FILE... [--seek S] [--play] [--speed X] [--focus N] [--follow]\n\
          \x20      ur-pitwall record --connect HOST[:PORT] --out F.urtel [--token T] [--seconds N] [--log-every S]\n\
          \x20      ur-pitwall pose --connect HOST[:PORT] --token T --pose X,Y,YAW\n\
@@ -58,6 +62,11 @@ fn record(args: &[String]) -> Result<(), String> {
     }
     let (Some(addr), Some(out)) = (addr, out) else {
         usage()
+    };
+    // Same as the viewer: `auto` or a car name is found by its broadcast.
+    let addr = match discover::resolve(&addr)? {
+        Some(c) => format!("{}:{}", c.ip, c.pitwall),
+        None => addr,
     };
     let mut ages: Vec<f64> = Vec::new();
     let mut s = Source::Live(Box::new(Live::connect(&addr, &token, Some(&out))?));
@@ -396,6 +405,17 @@ fn main() -> Result<(), String> {
     if args[0] == "pose" {
         return pose(&args[1..]);
     }
+    if args[0] == "discover" {
+        let secs: f64 = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(5.0);
+        let cars = discover::listen(secs, None)?;
+        if cars.is_empty() {
+            println!("no car heard in {secs} s");
+        }
+        for c in cars {
+            println!("{:<12} {:<16} board :{}  telemetry :{}  {}", c.name, c.ip, c.board, c.pitwall, c.mode);
+        }
+        return Ok(());
+    }
     if args[0] == "info" {
         return info(&args[1..]);
     }
@@ -409,7 +429,10 @@ fn main() -> Result<(), String> {
         mu: 1.0,
         shot: None,
         pose_demo: None,
+        board: None,
+        board_view: false,
     };
+    let (mut board_addr, mut board_token): (Option<String>, Option<String>) = (None, None);
     let (mut connect, mut token, mut rec, mut files) = (None, String::new(), None, Vec::new());
     let mut renderer = std::env::var("PITWALL_RENDERER").unwrap_or_else(|_| "wgpu".into());
     let mut size = [1920.0f32, 1080.0];
@@ -459,11 +482,34 @@ fn main() -> Result<(), String> {
                 }
             }
             "--perf" => perf = true,
+            "--board" => board_addr = it.next().cloned(),
+            "--board-token" => board_token = it.next().cloned(),
+            "--board-view" => o.board_view = true,
+            "--no-board" => board_addr = Some(String::new()),
             "-h" | "--help" => usage(),
             f if !f.starts_with("--") => files.push(f.to_string()),
             _ => usage(),
         }
     }
+    // --connect auto / --connect <car name>: find the car by its broadcast.
+    if let Some(t) = connect.clone() {
+        if let Some(c) = discover::resolve(&t)? {
+            connect = Some(format!("{}:{}", c.ip, c.pitwall));
+            if board_addr.is_none() {
+                board_addr = Some(format!("{}:{}", c.ip, c.board));
+            }
+        }
+    }
+    // Control Board: same host as the telemetry on :7600 unless told otherwise (--no-board: off).
+    o.board = match (&board_addr, &connect) {
+        (Some(a), _) if a.is_empty() => None,
+        (Some(a), _) => Some((if a.contains(':') { a.clone() } else { format!("{a}:7600") }, board_token.clone().unwrap_or_else(|| token.clone()))),
+        (None, Some(c)) => {
+            let host = c.rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or_else(|| c.clone());
+            Some((format!("{host}:7600"), board_token.clone().unwrap_or_else(|| token.clone())))
+        }
+        (None, None) => None,
+    };
     let source = match connect {
         Some(addr) => Source::Live(Box::new(Live::connect(&addr, &token, rec.as_deref())?)),
         None => {

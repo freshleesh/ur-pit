@@ -1,0 +1,65 @@
+# Manifest for the bridge/board test with fake_car.py (standard ROS 2 topics only).
+board: fake car (ros/test)
+mode: sim
+motion_topic: /drive
+events_topic: /ur_pit/events
+recordings_dir: /tmp/ur-pit-test/runs
+# bin, config, token: passed by the board (-p vars:=bin=...,config=...,token=...)
+vars: {bin: /w/ros/target/release, config: /w/ros/test/fake_car.yaml, token: ""}
+layers:
+  - {id: low_level, name: Low-level}
+  - {id: control, name: Control}
+modules:
+  - id: car
+    name: Fake car
+    layer: low_level
+    launch: []
+    provides:
+      - {topic: /odom, type: nav_msgs/msg/Odometry, hz: 50}
+      - {topic: /scan, type: sensor_msgs/msg/LaserScan, hz: 40}
+      - {topic: /livox/lidar, type: sensor_msgs/msg/PointCloud2, hz: 10}
+      - {topic: /drive, type: ackermann_msgs/msg/AckermannDriveStamped, hz: 50}
+      - {topic: /stack/state, type: std_msgs/msg/String, hz: 10}
+  - id: bridge
+    name: ur-pit bridge
+    layer: control
+    autostart: true
+    launch: ["${bin}/ur_pit_bridge", --ros-args, -p, "config:=${config}", -p, "token:=${token}"]
+  - id: controller
+    name: Controller (placeholder)
+    layer: control
+    launch: [sleep, "600"]
+tunable_params:
+  - {id: speed_scale, node: /fake_car, param: speed_scale, label: Speed scale, min: 0.2, max: 1.5, step: 0.05, allow_while_moving: true}
+  - {id: l1_gain, node: /fake_car, param: l1_gain, label: L1 gain, min: 0.2, max: 2.0, allow_while_moving: false}
+actions:
+  - {id: ping, name: Ping (observe), tier: observe, publish: {topic: /ur_pit/ping, type: std_msgs/msg/String, msg: {data: ping}, times: 1}}
+  - id: spin
+    name: Wheels 0.5 m/s (stopped only)
+    tier: actuate
+    require_stopped: true
+    publish: {topic: /bench_cmd, type: ackermann_msgs/msg/AckermannDriveStamped, msg: {drive: {speed: 0.5}}, times: 20, hz: 20, stop_msg: {drive: {speed: 0.0}}, stop_times: 5}
+  - id: hold
+    name: Manual drive (hold)
+    tier: actuate
+    deadman_ms: 500
+    publish: {topic: /hold_cmd, type: ackermann_msgs/msg/AckermannDriveStamped, msg: {drive: {speed: 0.3}}, hz: 20, stop_msg: {drive: {speed: 0.0}}, stop_times: 5}
+  - id: long
+    name: Long action (10 s)
+    tier: operate
+    publish: {topic: /long_cmd, type: std_msgs/msg/String, msg: {data: x}, times: 100, hz: 10}
+bridge:
+  ws_port: 7455
+  topics:
+    ego_odom: /odom
+    cmd_high: /drive
+    cmd_applied: /drive
+    map: /map
+    scan: /scan
+    pointcloud3d: /livox/lidar
+    state_text: /stack/state
+    metrics_json: /ur_pit/metrics
+    events_text: /ur_pit/events
+    overlay_paths: [/local_path]
+    overlay_markers: [/obstacles_markers]
+    tf_frames: [map, odom, base_link, laser]

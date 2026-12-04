@@ -17,6 +17,8 @@ pub struct CarSeries {
     pub obstacles: Vec<Obstacles>,
     /// Driver metrics (`Msg::Metrics`), kept for later display.
     pub metrics: Vec<ur_telemetry::Metrics>,
+    /// Laser scans (`Msg::Scan`, in the car's base frame), drawn over the map.
+    pub scans: Vec<ur_telemetry::Scan>,
 }
 
 fn sorted_insert<T>(v: &mut Vec<T>, x: T, t: impl Fn(&T) -> f64) -> usize {
@@ -49,6 +51,11 @@ impl CarSeries {
     pub fn stack_at(&self, t: f64) -> Option<&Stack> {
         let i = self.stack.partition_point(|f| f.t <= t);
         (i > 0).then(|| &self.stack[i - 1])
+    }
+
+    pub fn scan_at(&self, t: f64) -> Option<&ur_telemetry::Scan> {
+        let i = self.scans.partition_point(|f| f.t <= t);
+        (i > 0).then(|| &self.scans[i - 1])
     }
 
     pub fn obstacles_at(&self, t: f64) -> Option<&Obstacles> {
@@ -150,7 +157,13 @@ impl Run {
                 let s = self.cars.entry(m.car.clone()).or_default();
                 sorted_insert(&mut s.metrics, m, |f| f.t);
             }
-            Msg::Hello(_) | Msg::Pong(_) | Msg::Stats(_) | Msg::Scan(_) => {}
+            Msg::Scan(sc) => {
+                let s = self.cars.entry(sc.car.clone()).or_default();
+                sorted_insert(&mut s.scans, sc, |f| f.t);
+            }
+            Msg::Hello(_) | Msg::Pong(_) | Msg::Stats(_) => {}
+            // v1.1 messages are drawn by the web viewer only (the egui window is being retired).
+            Msg::Overlay(_) | Msg::PointCloud3D(_) | Msg::TfHealth(_) => {}
         }
     }
 
