@@ -1076,7 +1076,7 @@ setInterval(() => {
     const lapSec = (Date.now() - lastLapTime) / 1000;
     lastLapTime = Date.now();
     for (const c of wsClients) {
-      sendWsMsg(c, { tag: 'Event', data: { t, car: 'ego', kind: 'lap', text: `Lap ${lapCount} (${lapSec.toFixed(2)}s)`, value: lapSec } });
+      sendWsMsg(c, { tag: 'Event', data: { t, car: 'ego', kind: 'lap', text: `lap ${lapCount} · e avg ${(5 + 3 * Math.random()).toFixed(1)} cm · max ${(12 + 8 * Math.random()).toFixed(1)} cm`, value: lapSec } });
     }
   }
 

@@ -439,6 +439,8 @@ export function PlotsPanel({ run, t, tick }: PlotsPanelProps) {
                 <th>Lap</th>
                 <th>Time</th>
                 <th>Δ Best</th>
+                <th title="mean |lateral error| to the raceline over the lap">e avg</th>
+                <th title="max |lateral error| to the raceline over the lap">e max</th>
               </tr>
             </thead>
             <tbody>
@@ -449,6 +451,8 @@ export function PlotsPanel({ run, t, tick }: PlotsPanelProps) {
                   <td style={{ color: bestLap !== null && l.lapTime <= bestLap + 0.001 ? 'var(--ok)' : 'var(--dim)' }}>
                     +{bestLap !== null ? (l.lapTime - bestLap).toFixed(3) : '0.000'}s
                   </td>
+                  <td>{l.errAvgCm !== null ? `${l.errAvgCm.toFixed(1)}cm` : '–'}</td>
+                  <td>{l.errMaxCm !== null ? `${l.errMaxCm.toFixed(1)}cm` : '–'}</td>
                 </tr>
               ))}
             </tbody>
