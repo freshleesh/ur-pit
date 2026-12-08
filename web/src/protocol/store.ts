@@ -47,13 +47,15 @@ function sortedInsert<T extends { t: number }>(arr: T[], item: T, maxLen: number
   }
 }
 
-/** One finished lap. errAvgCm / errMaxCm: mean and max lateral error to the raceline [cm], null when not sent. */
+/** One finished lap. errAvgCm / errMaxCm: mean and max lateral error to the raceline [cm]; iaeCmS: integral of the
+ *  absolute lateral error over the lap time [cm·s]; null when not sent. */
 export interface Lap {
   index: number;
   endT: number;
   lapTime: number;
   errAvgCm: number | null;
   errMaxCm: number | null;
+  iaeCmS: number | null;
 }
 
 export class CarSeries {
@@ -268,12 +270,14 @@ export class TelemetryRun {
       if (ev.car === car && ev.kind === 'lap' && ev.value !== null && ev.t <= upToT) {
         // lap error to the raceline, when the sender puts it in the text (ur_pit_adapter: "e avg 6.9 cm · max 18.9 cm")
         const m = /e avg ([-\d.]+) cm · max ([-\d.]+) cm/.exec(ev.text);
+        const ie = /iae ([-\d.]+) cm·s/.exec(ev.text);
         out.push({
           index: out.length + 1,
           endT: ev.t - t0,
           lapTime: ev.value,
           errAvgCm: m ? parseFloat(m[1]) : null,
           errMaxCm: m ? parseFloat(m[2]) : null,
+          iaeCmS: ie ? parseFloat(ie[1]) : null,
         });
       }
     }

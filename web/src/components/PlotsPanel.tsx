@@ -441,6 +441,7 @@ export function PlotsPanel({ run, t, tick }: PlotsPanelProps) {
                 <th>Δ Best</th>
                 <th title="mean |lateral error| to the raceline over the lap">e avg</th>
                 <th title="max |lateral error| to the raceline over the lap">e max</th>
+                <th title="integral of |lateral error| to the raceline over the lap time (IAE)">∫|e|dt</th>
               </tr>
             </thead>
             <tbody>
@@ -453,6 +454,7 @@ export function PlotsPanel({ run, t, tick }: PlotsPanelProps) {
                   </td>
                   <td>{l.errAvgCm !== null ? `${l.errAvgCm.toFixed(1)}cm` : '–'}</td>
                   <td>{l.errMaxCm !== null ? `${l.errMaxCm.toFixed(1)}cm` : '–'}</td>
+                  <td>{l.iaeCmS !== null ? `${l.iaeCmS.toFixed(1)}cm·s` : '–'}</td>
                 </tr>
               ))}
             </tbody>
