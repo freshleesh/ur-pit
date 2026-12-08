@@ -945,18 +945,15 @@ interface BagInfo {
   recording: boolean;
 }
 
-const HEAVY = ['sensor_msgs/msg/PointCloud2', 'sensor_msgs/msg/Image', 'sensor_msgs/msg/CompressedImage'];
-
 function BagsPanel(props: { token: string }) {
   const { token } = props;
   const { topics } = useGraph(token);
   const [sel, setSel] = useState<Set<string> | null>(null);
-  // 2026-12-08: every topic by default (ros2 bag record -a: topics that appear later are recorded too)
-  const [all, setAll] = useState(true);
   const [name, setName] = useState('');
   const [list, setList] = useState<{ dir: string; recording: string | null; bags: BagInfo[] } | null>(null);
   const [msg, setMsg] = useState('');
-  const chosen = sel ?? new Set(topics.filter((t) => !HEAVY.includes(t.types[0]) && t.name !== '/rosout' && t.name !== '/parameter_events').map((t) => t.name));
+  // 2026-12-08: every topic is ticked by default (point clouds and images too); untick what you do not want
+  const chosen = sel ?? new Set(topics.map((t) => t.name));
   const load = useCallback(async () => {
     const r = await fetch(`/api/bags?token=${encodeURIComponent(token)}`);
     if (r.ok) setList(await r.json());
@@ -982,16 +979,12 @@ function BagsPanel(props: { token: string }) {
           {list?.recording ? (
             <button className="btn" onClick={() => void post('/api/bags/stop', {})}>■ Stop {list.recording}</button>
           ) : (
-            <button className="btn" onClick={() => void post('/api/bags/start', all ? { name: name || undefined, all: true } : { name: name || undefined, all: false, topics: [...chosen] })}>● Record {all ? 'all topics' : `${chosen.size} topics`}</button>
+            <button className="btn" onClick={() => void post('/api/bags/start', { name: name || undefined, all: false, topics: [...chosen] })}>● Record {chosen.size} topics</button>
           )}
         </div>
         <div style={{ fontSize: 12, opacity: 0.8 }}>{msg}</div>
-        <label style={{ display: 'flex', gap: 6, fontSize: 12, padding: '4px 0' }}>
-          <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
-          All topics (also those that appear later)
-        </label>
-        {!all && <div style={{ fontSize: 11, opacity: 0.6 }}>Point clouds and images are left out unless checked (disk and CPU on the car).</div>}
-        {!all && topics.map((t) => (
+        <div style={{ fontSize: 11, opacity: 0.6 }}>All topics are ticked; untick what you do not want (point clouds and images use disk and CPU). Topics that start after you press Record are not included.</div>
+        {topics.map((t) => (
           <label key={t.name} className="mono" style={{ display: 'flex', gap: 6, fontSize: 12, padding: '1px 0' }}>
             <input type="checkbox" checked={chosen.has(t.name)} onChange={(e) => { const x = new Set(chosen); if (e.target.checked) x.add(t.name); else x.delete(t.name); setSel(x); }} />
             {t.name} <span style={{ opacity: 0.5 }}>{t.types[0]?.split('/').pop()}</span>
