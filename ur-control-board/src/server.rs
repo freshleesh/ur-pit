@@ -732,9 +732,12 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
             }
             let topics: Vec<String> = body["topics"].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect()).unwrap_or_default();
             let name = body["name"].as_str().map(String::from).unwrap_or_else(|| format!("bag_{}", SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)));
-            match b.bags.start(&b.bags_dir(), &name, &topics) {
+            // every topic unless the request lists topics and sets "all": false (2026-12-08: the default records all)
+            let all = body["all"].as_bool().unwrap_or(topics.is_empty());
+            match b.bags.start(&b.bags_dir(), &name, &topics, all) {
                 Ok(path) => {
-                    b.event("info", format!("ROS bag {name}: recording {} topics", topics.len()));
+                    let what = if all { "all topics".to_string() } else { format!("{} topics", topics.len()) };
+                    b.event("info", format!("ROS bag {name}: recording {what}"));
                     json_resp(&mut s, 200, &json!({"ok": true, "name": name, "path": path}))
                 }
                 Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),

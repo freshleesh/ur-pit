@@ -1,4 +1,5 @@
-//! ROS bags on the car: `ros2 bag record` (mcap) of chosen topics, one at a time, in `<bags_dir>/<name>`; list,
+//! ROS bags on the car: `ros2 bag record` (mcap) of every topic (`-a`, the default since 2026-12-08: topics that appear
+//! later are recorded too) or of chosen topics, one at a time, in `<bags_dir>/<name>`; list,
 //! download (tar), delete. The recorder runs in its own process group so SIGINT stops it cleanly (metadata written).
 
 use serde_json::{json, Value};
@@ -33,11 +34,12 @@ impl Bags {
         g.as_ref().map(|(n, _, _)| n.clone())
     }
 
-    pub fn start(&self, dir: &Path, name: &str, topics: &[String]) -> Result<String, String> {
+    /// `all`: `ros2 bag record -a` (every topic, also those that appear while recording); `topics` is ignored then.
+    pub fn start(&self, dir: &Path, name: &str, topics: &[String], all: bool) -> Result<String, String> {
         if !valid_name(name) {
             return Err("bag names use letters, digits, - _ .".into());
         }
-        if topics.is_empty() || topics.iter().any(|t| !t.starts_with('/') || !t.chars().all(|c| c.is_ascii_alphanumeric() || "/_~".contains(c))) {
+        if !all && topics.is_empty() || !all && topics.iter().any(|t| !t.starts_with('/') || !t.chars().all(|c| c.is_ascii_alphanumeric() || "/_~".contains(c))) {
             return Err("choose topics to record (names like /scan)".into());
         }
         if let Some(n) = self.recording() {
@@ -50,7 +52,13 @@ impl Bags {
         }
         let log = std::fs::File::create(dir.join(format!("{name}.log"))).map_err(|e| e.to_string())?;
         let mut cmd = Command::new("ros2");
-        cmd.args(["bag", "record", "-s", "mcap", "-o"]).arg(&out).args(topics).stdin(Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
+        cmd.args(["bag", "record", "-s", "mcap", "-o"]).arg(&out);
+        if all {
+            cmd.arg("-a");
+        } else {
+            cmd.args(topics);
+        }
+        cmd.stdin(Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
         // SAFETY: setsid in the child before exec: its own process group, so SIGINT reaches only the recorder.
         unsafe {
             cmd.pre_exec(|| {
