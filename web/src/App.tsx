@@ -16,6 +16,7 @@ import { ControlBoardView } from './views/ControlBoardView';
 import { RaceView } from './views/RaceView';
 import { TuneMapsView } from './views/TuneMapsView';
 import { lazy, Suspense } from 'react';
+const PlannerView = lazy(() => import('./views/PlannerView').then((m) => ({ default: m.PlannerView })));
 const RosView = lazy(() => import('./views/RosView').then((m) => ({ default: m.RosView })));
 const TerminalView = lazy(() => import('./views/TerminalView').then((m) => ({ default: m.TerminalView })));
 
@@ -446,6 +447,8 @@ export function App() {
             onToast={showToast}
           />
         )}
+
+        {activeTab === 'planner' && (<Suspense fallback={<div>플래너 불러오는 중…</div>}><PlannerView token={token} activeMap={staticInfo?.vars?.map} /></Suspense>)}
 
         {activeTab === 'ros' && (
           <Suspense fallback={<div style={{ padding: 16 }}>loading…</div>}>

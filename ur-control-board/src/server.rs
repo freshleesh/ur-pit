@@ -381,6 +381,18 @@ fn handle(mut s: TcpStream, b: &Arc<Board>, stop: &AtomicBool) -> std::io::Resul
         return json_resp(&mut s, 423, &json!({"ok": false, "error": "race lock is on: only E-STOP works (unlock on the board first)"}));
     }
     match (req.method.as_str(), parts.as_slice()) {
+        ("POST", ["api", "planner", action]) => {
+            let mut body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            if !token_ok(&body) {
+                return json_resp(&mut s, 403, &json!({"ok": false, "error": "log in first"}));
+            }
+            // Never pass session credentials to a subprocess or its stored job request.
+            if let Some(o) = body.as_object_mut() { o.remove("token"); o.remove("_apply_authorized"); }
+            match b.planner(action, body) {
+                Ok(v) => json_resp(&mut s, 200, &v),
+                Err(e) => json_resp(&mut s, 400, &json!({"ok": false, "error": e})),
+            }
+        }
         ("POST", ["api", "tools", id]) => {
             // {"token", "inputs": {...}}: runs a map tool; answers when it ends (up to its timeout).
             let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));

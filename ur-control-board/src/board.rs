@@ -240,6 +240,33 @@ impl Board {
         }
     }
 
+    /// Offline global planner; never publishes ROS drive commands.
+    pub fn planner(&self, action: &str, mut input: Value) -> Result<Value, String> {
+        if !self.commands && !matches!(action, "catalog" | "map" | "status" | "preview" | "download") {
+            return Err("commands are disabled on this board".into());
+        }
+        let maps = self.maps_path().ok_or("maps directory is not configured")?;
+        if !input.is_object() { return Err("expected a JSON object".into()); }
+        input["maps_dir"] = json!(maps);
+        if action == "apply" {
+            if self.tune_locked() { return Err("Tuning is locked".into()); }
+            self.stopped("Apply global raceline")?;
+            let m = self.manifest();
+            for module in &m.modules {
+                if matches!(module.layer.as_str(), "control" | "planning" | "state") &&
+                    matches!(self.sup.view(&module.id).state, ProcState::Running | ProcState::Stopping) {
+                    return Err(format!("Stop {} before applying the global raceline", module.name));
+                }
+            }
+            input["_apply_authorized"] = json!(true);
+        }
+        let result = crate::planner::call(action, input)?;
+        if matches!(action, "start" | "cancel" | "apply" | "import") {
+            self.audit("planner", json!({"action": action, "ok": result["ok"], "id": result["id"]}));
+        }
+        Ok(result)
+    }
+
     /// Runs a map tool (manifest `map_tools`) with checked inputs; audited.
     pub fn run_tool(&self, id: &str, inputs: &Value) -> Result<Value, String> {
         if !self.commands {

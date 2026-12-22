@@ -336,7 +336,7 @@ export class RaceCanvas2D {
           // at 50 Hz, so with `now` the last scan rode along with the car for up to 100 ms and slid along the
           // walls in fast turns (2026-12-04, nuc14).
           const at = series.carAt(scan.t) ?? now;
-          ctx.fillStyle = 'rgba(255, 93, 108, 0.85)';
+          ctx.fillStyle = 'rgba(34, 230, 118, 1.0)';
           const cos = Math.cos(at.yaw);
           const sin = Math.sin(at.yaw);
           for (let i = 0; i < scan.ranges_mm.length; i++) {
@@ -348,7 +348,7 @@ export class RaceCanvas2D {
             const ly = r * Math.sin(a);
             const wx = at.x + lx * cos - ly * sin;
             const wy = at.y + lx * sin + ly * cos;
-            ctx.fillRect(toSx(wx) - 1.3, toSy(wy) - 1.3, 2.6, 2.6);
+            ctx.fillRect(toSx(wx) - 3, toSy(wy) - 3, 6, 6);
           }
         }
       }

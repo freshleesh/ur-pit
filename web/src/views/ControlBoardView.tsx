@@ -1,3 +1,5 @@
+import { StateMachineMonitor } from '../components/StateMachineMonitor';
+import { PpcControls } from '../components/PpcControls';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BoardClient } from '../protocol/clients';
 import { unmeasured } from '../protocol/types';
@@ -26,6 +28,7 @@ function dotClass(h: string): string {
 }
 
 export function ControlBoardView({ board, staticInfo, lite, token, onRefreshStatic, onToast }: ControlBoardViewProps) {
+  const [showStateMachine, setShowStateMachine] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [logLines, setLogLines] = useState<string[]>([]);
@@ -219,6 +222,7 @@ export function ControlBoardView({ board, staticInfo, lite, token, onRefreshStat
 
   return (
     <div className="board-layout">
+      {showStateMachine && <StateMachineMonitor token={token} onClose={() => setShowStateMachine(false)} />}
       <div className="panel" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         <button
           className="btn"
@@ -236,6 +240,10 @@ export function ControlBoardView({ board, staticInfo, lite, token, onRefreshStat
           Reload config
         </button>
         <span style={{ fontWeight: 800, color: 'var(--brand)', letterSpacing: 0.7 }}>ACTIONS</span>
+        {staticInfo.tunable_params?.some(p => p.id === 'ppc_enabled') &&
+          <PpcControls board={board} token={token} disabled={!staticInfo.commands || !!lite?.locked || !!lite?.tune_locked}
+            onRefresh={onRefreshStatic} onToast={onToast} />}
+        <button className="btn" onClick={() => setShowStateMachine(v => !v)}>STATE MACHINE 보기</button>
         {staticInfo.actions
           .filter((a) => !a.bypass_confirm)
           .map((act) =>
