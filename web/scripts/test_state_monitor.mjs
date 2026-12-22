@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict';
+import {arrayCount,stringJson,stateExplanation,appendTransition} from '../.ppc-test/stateMonitor.js';
+assert.equal(arrayCount([]),0);
+assert.equal(arrayCount({_len:149,_head:[{}]}),149);
+assert.equal(arrayCount(undefined),null);
+assert.equal(stringJson({data:'not json'}),null);
+assert.equal(stringJson({data:'null'}),null);
+assert.equal(stringJson({data:'{"state":"TRAILING"}'}).state,'TRAILING');
+assert.match(stateExplanation('TRAILING',149,true),/후보는 생성됐지만/);
+assert.match(stateExplanation('TRAILING',0,true),/비어/);
+assert.match(stateExplanation('TRAILING',null,true),/미수신/);
+assert.match(stateExplanation('OVERTAKE',149,false),/끊겼/);
+console.log('PASS: truncated ROS arrays, missing/malformed data, candidate vs selected state, stale-stream warning');
+
+let history=appendTransition([],'TRAILING',1000,false);
+assert.equal(appendTransition(history,'TRAILING',5000,false),history);
+history=appendTransition(history,'TRAILING',35000,true);
+assert.equal(history[0].at,35000);assert.equal(history[0].gap,true);
+history=appendTransition(history,'OVERTAKE',65000,true);
+assert.equal(history[0].gap,true);
+history=appendTransition(history,'GB_TRACK',66000,false);
+assert.equal(history[0].gap,false);
+console.log('PASS: heartbeat continuity, same-state reconnect, different-state reconnect, true transition');
